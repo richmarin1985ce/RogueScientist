@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { colabProvider, colabRates } from "../src/compute/colab"
+import { colabEnv, colabProvider, colabRates } from "../src/compute/colab"
 import { ComputeService } from "../src/compute/service"
 import type { ComputeJob, ComputeRuntime, RunContext } from "../src/compute/types"
 
-const env = ["ROGUESCIENTIST_COLAB_COMMAND", "ROGUESCIENTIST_COLAB_STATE", "ROGUESCIENTIST_HOME"] as const
+const env = ["ROGUESCIENTIST_FENCED", "ROGUESCIENTIST_COLAB_COMMAND", "ROGUESCIENTIST_COLAB_STATE", "ROGUESCIENTIST_HOME"] as const
 const saved = new Map(env.map(key => [key, process.env[key]]))
 let dir: string
 
@@ -27,6 +27,16 @@ afterEach(() => {
     else process.env[key] = value
   }
   rmSync(dir, { force: true, recursive: true })
+})
+
+test("the fenced CLI writes its settings in a separate home without changing the parent", () => {
+  const original = process.env.HOME
+  process.env.ROGUESCIENTIST_FENCED = "1"
+  const child = colabEnv()
+  expect(child.HOME).toBe(join(dir, "home", "compute", "colab", "home"))
+  expect(process.env.HOME).toBe(original)
+  delete process.env.ROGUESCIENTIST_FENCED
+  expect(colabEnv().HOME).toBe(original)
 })
 
 function configure(scenario: Record<string, unknown>) {
@@ -238,6 +248,16 @@ catch (error) { console.log(JSON.stringify({ error: error instanceof Error ? err
       expect(service.heldBy(id => id === "s-path-1").machines.map(m => m.id)).toEqual([lease.id])
       expect((await release(lease.id)).status).toBe("released")
     } finally { delete process.env.ROGUESCIENTIST_SESSION_ID }
+  }, 20_000)
+
+  test("unmeasured machines cannot use reserved units and startup is charged before admission", async () => {
+    configure({ balance: "0.00", rate: "1.96" })
+    await expect(allocateOnUnits("t4", 60)).rejects.toThrow("No Colab units are free")
+    expect(calls().some(c => c[0] === "new")).toBe(false)
+    configure({ balance: "2.00", balanceHeld: "1.00", rate: "1.96" })
+    const lease = await allocateOnUnits("t4", 60)
+    expect(lease).toMatchObject({ status: "failed", error: expect.stringContaining("of the account's 1.00 units are free") })
+    expect(calls().some(c => c[0] === "stop")).toBe(true)
   }, 20_000)
 
   test("a machine measured before that would not fit the units free is refused before Colab is asked", async () => {

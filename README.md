@@ -108,8 +108,8 @@ with scored attempts as they come in.
 **Keys:** `Ctrl+G` menu · `Ctrl+P` commands · `F2` conversations ·
 `F4` Inbox · `F1` help
 
-Agents act without asking inside a macOS write fence by default. To change
-that, see [permission modes](docs/configuration.md#permission-modes).
+Rogue Scientist fences its command tools, local jobs and Antigravity on macOS
+by default. Other native clients can run tools under their own permissions. See [permission modes](docs/configuration.md#permission-modes).
 
 ## Results
 

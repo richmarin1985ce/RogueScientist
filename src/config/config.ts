@@ -100,6 +100,14 @@ export function validateConfig(raw: unknown): { config: Config; issues: ConfigIs
     else (config as any)[key] = v
   }
   str("theme"); str("default_agent"); str("default_model"); str("instructions")
+  const manager = raw.compute_manager
+  if (manager === "auto" || manager === "lead") config.compute_manager = manager
+  else if (manager !== undefined) {
+    if (isObj(manager) && isText(manager.provider) && manager.provider.trim() && isText(manager.model) && manager.model.trim()
+      && Object.keys(manager).every(k => k === "provider" || k === "model")) {
+      config.compute_manager = { provider: manager.provider.trim(), model: manager.model.trim() }
+    } else err("compute_manager", 'Use "auto", "lead", or a mapping with a provider and model for the compute manager.')
+  }
   if (!THEMES.some(t => t.name === config.theme)) { warn("theme", `Unknown theme ${show(config.theme)}, so ${DEFAULT_CONFIG.theme} is used. Themes: ${THEMES.map(t => t.name).join(", ")}.`); config.theme = DEFAULT_CONFIG.theme }
   if (raw.reasoning_effort !== undefined) { if (!EFFORTS.includes(raw.reasoning_effort as Effort)) err("reasoning_effort", `"reasoning_effort" must be one of ${EFFORTS.join(", ")}.`); else config.reasoning_effort = raw.reasoning_effort as Effort }
   if (raw.mascot !== undefined) { if (typeof raw.mascot !== "boolean") err("mascot", `"mascot" must be true or false.`); else config.mascot = raw.mascot }

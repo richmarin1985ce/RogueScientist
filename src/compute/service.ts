@@ -3,6 +3,8 @@ import {
   closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs"
 import { join, sep } from "node:path"
+import { Store } from "../store/db"
+import { beyondCores, localRoom, managerOf, overRefusal, refusal, shareJob, standing } from "./share"
 import { rogueScientistHome } from "../store/paths"
 import { trialDecision } from "./trial"
 import { programMissing, scriptNotSent } from "./before-job"
@@ -37,7 +39,7 @@ function operationFor(root: string, spec: ComputeRequest, flavor?: string, image
     return made
   })
   const id = "job-" + sha256(JSON.stringify([scope, project, spec.operationId])).slice(0, 16)
-  const asked = { ...spec, sessionId: process.env.ROGUESCIENTIST_SESSION_ID, project, flavor, image }
+  const asked = { ...spec, sessionId: process.env.ROGUESCIENTIST_SESSION_ID ?? spec.sessionId, project, flavor, image }
   // the same request written with its fields in another order is the same request
   const digest = sha256(JSON.stringify(asked, (_key, value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value))
   return { id, digest, key: spec.operationId, project }
@@ -257,6 +259,7 @@ export class ComputeService {
       if (coming) throw new Error(`Colab machine ${coming.id} (${coming.accelerator}) is being taken now. What a machine uses is read from the change in the account's usage rate while it comes, so one is taken at a time. Nothing was started. roguescientist compute status ${coming.id} says when it is there.`)
       const held = this.colabHeld(), free = Math.max(0, account.balanceUnits - held)
       const most = known === undefined ? undefined : known * (deadlineAt - Date.now()) / 3_600_000
+      if (free <= 0) throw new Error("No Colab units are free after current reservations. Nothing was started.")
       if (most !== undefined && most > free) {
         throw new Error(`A Colab ${kind} machine used ${money(known!)} units an hour when one was last taken, so ${minutes} minutes of it would hold ${money(most)} units, and ${money(free)} of the account's ${money(account.balanceUnits)} units are free${held ? ` (the Colab machines held now hold ${money(held)})` : ""}. Nothing was started. Measured so far, in units an hour: ${Object.entries(rates).map(([name, rate]) => `${name} ${money(rate)}`).join(", ")}.`)
       }
@@ -271,7 +274,7 @@ export class ComputeService {
 
   /**
    * Whether an agent's machine that has come fits the units free beside the machines held now, and what is said when
-   * it does not. Asked by the lease worker inside the coordination lock, with the account's units read before the
+   * it does not. Asked by the lease worker inside the coordination lock, with the account's units read after the
    * machine came, so that two agents cannot spend the same units.
    */
   unitsOver(lease: ComputeRuntime, balance: number, at = Date.now()): string | undefined {
@@ -384,6 +387,13 @@ export class ComputeService {
       throw new Error("Inputs and outputs must be lists of paths.")
     }
     const inputs = [...new Set((spec.inputs ?? []).map(childPath))], outputs = [...new Set((spec.outputs ?? []).map(childPath))]
+    for (const output of outputs) {
+      if (/\{[A-Za-z_]\w*\}/.test(output)) throw new Error(`Unresolved output "${output}". Use a matching --vary key in a batch or name the file directly. Nothing was started.`)
+      if (runtimeId === "kaggle" || runtimeId === "hf") {
+        const file = join(project, output)
+        if (existsSync(file) && lstatSync(file).isDirectory()) throw new Error(`Output "${output}" is a directory. Name each output file with --output, or write files under ROGUESCIENTIST_ARTIFACT_DIR. Nothing was started.`)
+      }
+    }
     // Kaggle takes only so much with a job. Said here, before anything is started: in a live run a job with a 33 MB
     // file was taken, failed a second later, and its agent had by then told the person that it was queued on Kaggle
     // (2026-12-07). Since then larger files go as a private dataset (kaggle-job.py), and the limit is that one's. A job
@@ -435,6 +445,26 @@ export class ComputeService {
       // two submissions under one name that arrive together: the second finds the first here
       const before = this.existingOperation(operation)
       if (before) return before
+      // Admission and publishing the queued job share one lock. A second CLI or a later
+      // member of a batch must see this reservation and the current grant.
+      const sessionId = process.env.ROGUESCIENTIST_SESSION_ID ?? spec.sessionId
+      if (sessionId) {
+        const store = new Store()
+        try {
+          const ended = overRefusal(store, sessionId)
+          if (ended) throw new Error(ended)
+          const { held, leads, manages } = standing(store, sessionId)
+          if (manages || (leads && managerOf(store, leads))) throw new Error("A research path must submit this job under its compute grant. Nothing was started.")
+          if (held) {
+            const denied = refusal(held.share, runtimeId)
+            if (denied) throw new Error(denied)
+            if (runtimeId === "local") {
+              const room = localRoom(store, held, this.listJobs().map(j => shareJob(j)))
+              if (room && room.running >= room.cores) throw new Error(beyondCores(held.share.path, room.cores, room.running))
+            }
+          }
+        } finally { store.close() }
+      }
       // Re-verify HF prepaid credit ceiling inside the coordination lock so concurrent submissions cannot overspend.
       if (hfBudget) {
         const heldNow = this.hfHeld(), leftNow = Math.max(0, hfBudget.balance - heldNow)
@@ -452,7 +482,7 @@ export class ComputeService {
         if (realpathSync(outputDir) !== outputDir || !lstatSync(outputDir).isDirectory() || readdirSync(outputDir).length) throw new Error(`The directory of this operation id (${outputDir}) holds files and no job is on record for it. Look at it before starting the job again. Nothing was started.`)
       } else mkdirSync(outputDir, { mode: 0o700 })
       const job: ComputeJob = {
-        id, sessionId: process.env.ROGUESCIENTIST_SESSION_ID, ...(decision ? {decision} : {}), ...(hf ? {hf} : {}), ...(spec.needs === "gpu" ? { needs: "gpu" as const } : {}), ...kaggle, provider: runtime?.provider ?? runtimeId, runtimeId, project, name: name?.trim() || argv[0]!,
+        id, sessionId, ...(decision ? {decision} : {}), ...(hf ? {hf} : {}), ...(spec.needs === "gpu" ? { needs: "gpu" as const } : {}), ...kaggle, provider: runtime?.provider ?? runtimeId, runtimeId, project, name: name?.trim() || argv[0]!,
         ...(operation ? { operationId: operation.key, requestDigest: operation.digest } : {}),
         ...(spec.batch ? { batch: spec.batch } : {}),
         argv, inputs, outputs, status: "queued", createdAt: Date.now(),

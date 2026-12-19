@@ -337,6 +337,7 @@ export function goalStands(k: KeptSaved, now: number, score: ReturnType<typeof b
     score ? `Best score: ${precise(score.best)} (${score.goal === "min" ? "lower" : "higher"} is better) after ${precise(score.tried)} ${score.tried === 1 ? "attempt" : "attempts"}${k.first !== undefined && k.first !== score.best ? `; it was ${precise(k.first)} when the goal began` : ""}.`
       : `No score is in ${SCORE_FILE} yet.`,
   ]
+  if (score?.comparison) lines.push(score.comparison)
   // How long the best has stood, whoever made the attempts. The count of turns below is of the turns Rogue Scientist opened,
   // and where sub agents work the turns of the one that leads are opened by their reports: a best that had not moved
   // for five hours and 13,000 attempts was said nowhere (a live run, 2026-12-09).

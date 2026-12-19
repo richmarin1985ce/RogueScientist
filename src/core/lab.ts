@@ -712,7 +712,7 @@ export class Lab {
       // twenty turns of the one that leads, one after another (a live run, 2026-12-07).
       const more = source === "collab" && s.backlog.some(b => b.opts.source === "collab")
       s.backlog.push({ text, opts: { ...opts, at: opts.at ?? Date.now() } })
-      if (!more) this.setItems(s, reduceItems(s.items, { type: "notice", level: "info", text: `Queued for when this turn ends: ${brief(text, 80)}${source === "collab" ? " (and what else Rogue Scientist has to report by then)" : ""}` }))
+      if (!more) this.setItems(s, reduceItems(s.items, { type: "notice", level: "info", text: `${steered !== undefined ? "This agent cannot take a message mid-turn. " : ""}Queued for when this turn ends: ${brief(text, 80)}${source === "collab" ? " (and what else Rogue Scientist has to report by then)" : ""}` }))
       return
     }
     const input: Item = { kind: "user", id: uid("u"), ts: Date.now(), text, source, from: opts.from, ...(opts.at !== undefined ? { wrote: opts.at } : {}) }
@@ -1258,8 +1258,10 @@ export class Lab {
    */
   private dropBacklog(s: LiveSession, why: string) {
     for (const { text, opts } of s.backlog.splice(0)) {
-      this.setItems(s, reduceItems(s.items, { type: "notice", level: "warn", text: `Not sent, because ${why}. Send it again if you still want it: ${brief(text)}` }))
-      if ((opts.source ?? "user") === "user") this.keep(s, text)
+      const personal = (opts.source ?? "user") === "user"
+      // The draft is transient. Keep a complete copy in the conversation across restarts.
+      this.setItems(s, reduceItems(s.items, { type: "notice", level: "warn", text: `Not sent, because ${why}. Send it again if you still want it: ${personal ? text : brief(text)}` }))
+      if (personal) this.keep(s, text)
     }
   }
 

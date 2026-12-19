@@ -9,7 +9,7 @@ import type { Item } from "../../core/types"
 import { keptFor } from "../../core/kept"
 import type { SourceData } from "../../board/feed"
 import { scorePanel } from "./board"
-import { beats, bestSteps, outWords, scoreCount } from "../../board/score"
+import { beats, bestSteps, comparison, comparisonText, outWords, scoreCount } from "../../board/score"
 import type { Panel } from "../../core/blocks"
 
 /** How an attempt stands: a new best when it was written, the same score as the best before it, a worse one, one that failed, one that no longer counts. */
@@ -49,6 +49,7 @@ export interface Attempt {
   times?: number; since?: number
 }
 export interface Attempts {
+  comparison?: string
   title: string
   goal: "min" | "max"
   /** In the order of the file. */
@@ -128,7 +129,10 @@ export function attemptsOf(data: SourceData, shown?: Extract<Panel, { type: "sco
     }
   })
   if (!list.length) return undefined
+  const relative = count.reads.length === 1 && !data.runs.some(r => r.table.cut)
+    ? comparisonText(comparison(count.reads[0]!), !count.reads[0]!.best?.outside) : ""
   return {
+    ...(relative ? { comparison: relative } : {}),
     title: panel.title ?? "Score", goal: panel.goal, list, best: count.best?.score, tried: count.tried, improved, failed: count.failed, unscored: count.unscored,
     cut: data.runs.some(r => r.table.cut), digits: scoreDigits(list.flatMap(a => (a.score === undefined ? [] : [a.score]))),
   }
@@ -215,7 +219,7 @@ export function standing(a: Attempts, goal?: string): { best: string; rest: stri
   const from = moved === undefined ? "" : `${a.goal === "min" ? "down" : "up"} ${moved >= 10 ? moved.toFixed(1) : Number(moved.toPrecision(2))}% from ${said(first!, a.digits)}`
   // the best is the best result held, wherever it is from: where it came from outside, the line says so first
   const outside = a.list.find(x => x.top)?.outside ? "from outside" : ""
-  return { best: said(a.best, a.digits), rest: [outside, goal ?? "", from, ...counts].filter(Boolean).join(" · ") }
+  return { best: said(a.best, a.digits), rest: [outside, goal ?? "", a.comparison, from, ...counts].filter(Boolean).join(" · ") }
 }
 
 /** One line for how the experiment stands: the best, and what was tried. */

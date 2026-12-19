@@ -69,10 +69,13 @@ export interface LimitsConfig {
 /** What an agent does in research: see `research_roles`. */
 export const RESEARCH_ROLES = ["both", "think", "paths", "off"] as const
 export type ResearchRole = typeof RESEARCH_ROLES[number]
+export type ManagerChoice = "auto" | "lead" | { provider: string; model: string }
+export const AUTO_MANAGER = { provider: "codex-cli", model: "gpt-6-luna" } as const
 export interface Config {
   theme: string
   default_agent: string
   default_model?: string
+  compute_manager: ManagerChoice
   /** How hard every model Rogue Scientist starts is asked to think. A model that does not offer it runs at the nearest one below. */
   reasoning_effort: Effort
   permission_mode: PermissionMode
@@ -162,6 +165,7 @@ export const DEFAULT_LIMITS: LimitsConfig = {
 export const DEFAULT_CONFIG: Config = {
   theme: "roguescientist",
   default_agent: "auto",
+  compute_manager: "auto",
   reasoning_effort: "high",
   permission_mode: "allow-all",
   mascot: true,

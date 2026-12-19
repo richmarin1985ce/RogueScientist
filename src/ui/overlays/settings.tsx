@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { ENDPOINT_PRESETS, DEFAULT_KEYS, DEFAULT_LIMITS, MAX_MINUTES, RESEARCH_ROLES, type ResearchRole } from "../../config/schema"
+import { AUTO_MANAGER, type ManagerChoice, ENDPOINT_PRESETS, DEFAULT_KEYS, DEFAULT_LIMITS, MAX_MINUTES, RESEARCH_ROLES, type ResearchRole } from "../../config/schema"
 import { usualThinking } from "../../collab/second"
 import { chordProblem } from "../../config/config"
 import { PERMISSION_MODES } from "../../core/types"
@@ -54,8 +54,10 @@ export function Settings({ W, H, props }: OverlayProps) {
   const cfg = lab.config
   const [index, setIndex] = useState(0)
   const [adding, setAdding] = useState(false)
-  // the agent whose models are open, each with what it does in research, and what was typed to find one
-  const [picking, setPicking] = useState<string | undefined>()
+  // A provider id opens its research roles. The manager picker spans providers.
+  const [picking, setPicking] = useState<string | { manager: true }>()
+  const manager = cfg.compute_manager ?? "auto"
+  const pickingManager = typeof picking === "object"
   const [query, setQuery] = useState("")
   const [back, setBack] = useState(0) // the row the list of models was opened from
   // the row to put the cursor on once it exists: an endpoint that was just added, or the row the settings were opened for
@@ -94,6 +96,26 @@ export function Settings({ W, H, props }: OverlayProps) {
         app.toast(`${shown} added`, "good")
       } })
     } }) })
+  } else if (pickingManager) {
+    const choose = (choice: ManagerChoice, label: string, detail: string, help: string) => {
+      if (!fuzzy(query, `${label} ${detail}`)) return
+      const current = typeof choice === "object" ? typeof manager === "object" && manager.provider === choice.provider && manager.model === choice.model : manager === choice
+      lines.push({ label, value: `${current ? "● " : ""}${detail}`, tone: current ? "good" : "text", help, verb: "select",
+        enter: () => {
+          if (!app.configure(raw => { raw.compute_manager = choice })) return
+          setPicking(undefined); setQuery(""); setIndex(back)
+        } })
+    }
+    choose("auto", "Automatic", AUTO_MANAGER.model, "Prefer GPT via Codex. If unavailable, use the lead agent’s least expensive eligible model.")
+    choose("lead", "Lead agent", "Lowest list price", "Use the least expensive eligible model from the lead’s provider. If prices are unknown, use its usual eligible model.")
+    for (const p of lab.modelChoices()) {
+      const start = lines.length
+      for (const id of lab.modelsFor(p.id, "paths")) {
+        choose({ provider: p.id, model: id }, id, p.name, `Use ${p.name} / ${id} at low effort. If unavailable, use Automatic. Applies to new managers.`)
+      }
+      if (lines.length > start) lines.splice(start, 0, { head: p.name })
+    }
+    if (!lines.length) lines.push({ head: "No matching models" })
   } else if (picking && lab.providers.get(picking)) {
     // One agent in research: what all its models do, and each model with a word of its own where the person gave
     // it one. The person wanted, 2026-12-09, to set this by model in Claude and Codex too, and in Claude every model
@@ -176,7 +198,13 @@ export function Settings({ W, H, props }: OverlayProps) {
     // to think by default and all of it open to change: Codex to think, Claude not to research, and so on, the Gemini
     // models too.
     const inResearch = lab.modelChoices()
-    if (inResearch.length) lines.push({ head: "Agents in research" })
+    lines.push({ head: "Agents in research" })
+    const missing = typeof manager === "object" && !inResearch.some(p => p.id === manager.provider && lab.modelsFor(p.id, "paths").includes(manager.model))
+    const choice = manager === "auto" ? `Automatic · ${AUTO_MANAGER.model}` : manager === "lead" ? "Lead agent · lowest list price"
+      : `${lab.providers.get(manager.provider)?.name ?? manager.provider} · ${manager.model}`
+    lines.push({ label: "Compute manager", value: missing ? `Unavailable · ${choice}` : choice, tone: missing ? "warn" : "text", verb: "choose model",
+      help: "Choose the agent and model that allocate machines. New managers use low reasoning effort. An unavailable model falls back to Automatic.",
+      enter: () => { setBack(index); setPicking({ manager: true }); setQuery(""); setIndex(0) } })
     for (const p of inResearch) {
       const role = lab.roleOf(p.id), listed = (lab.models.get(p.id) ?? []).map(m => m.id), thinks = lab.mayThink(p.id)
       const mine = lab.thinkModels(p.id).filter(id => lab.mayThink(p.id, id) && (!listed.length || listed.includes(id)))
@@ -274,10 +302,10 @@ export function Settings({ W, H, props }: OverlayProps) {
   })
   // the names of models are longer than the labels of settings: their column is as wide as the longest, up to half the window
   const labelW = picking ? clamp(Math.max(...lines.map(l => ("label" in l ? Bun.stringWidth(l.label) : 0))) + 2, 18, Math.floor(f.inner * 0.5)) : Math.min(26, Math.floor(f.inner * 0.34))
-  return <Frame W={W} H={H} width={104} height={40} title={adding ? "Settings · add endpoint" : picking ? `Settings · ${lab.providers.get(picking)?.name ?? picking} in research` : "Settings"} right={lab.loaded.issues.length ? `${lab.loaded.issues.length} config issue${lab.loaded.issues.length > 1 ? "s" : ""}` : undefined}
+  return <Frame W={W} H={H} width={104} height={40} title={adding ? "Settings · add endpoint" : pickingManager ? "Settings · Compute manager" : picking ? `Settings · ${lab.providers.get(picking)?.name ?? picking} in research` : "Settings"} right={lab.loaded.issues.length ? `${lab.loaded.issues.length} config issue${lab.loaded.issues.length > 1 ? "s" : ""}` : undefined}
     footer={fitParts([sel?.enter ? `⏎ ${sel.verb ?? "change"}` : "", sel?.cycle ? "← → change" : "", adding || picking ? "Esc back" : "Esc close", "↑↓ choose", picking ? "type to search" : ""].filter(Boolean), f.inner)}
     scroll={{ start, shown: listH, total: lines.length }} onWheel={d => setIndex(clamp(pos + d * 3, 0, Math.max(0, selectable.length - 1)))}>
-    {picking ? <SearchField value={query} onChange={v => { setQuery(v); setIndex(0) }} placeholder="Search its models" /> : null}
+    {picking ? <SearchField value={query} onChange={v => { setQuery(v); setIndex(0) }} placeholder={pickingManager ? "Search agents and models" : "Search its models"} /> : null}
     {lines.slice(start, start + listH).map((l, k) => {
       const i = start + k
       if ("head" in l) return <box key={"h" + l.head} height={1} flexShrink={0} paddingLeft={1}><text fg={c.faint} attributes={BOLD} selectable={false}>{l.head.toUpperCase()}</text></box>

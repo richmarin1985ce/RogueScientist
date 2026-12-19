@@ -169,6 +169,8 @@ test("a number reported outside keeps its number and is not one taken back, and 
     `{"time": 1800000120, "score": 28.5, "goal": "min", "path": "construction", "note": "Contact insertion: no change"}`,
   ]))!
   expect(a.list[1]).toMatchObject({ kind: "out", reported: true, score: 22.07 })
+  expect(standing(a).rest).toContain("reported 22.07")
+  expect(standing(a).rest).toContain("6.43 behind")
   expect(a.list.find(x => x.top)?.n).toBe(3)
   expect(a.list[2]).toMatchObject({ kind: "best", path: "construction" })
   expect(a.list[0]!.reported).toBeUndefined(); expect(a.list[0]!.path).toBeUndefined()

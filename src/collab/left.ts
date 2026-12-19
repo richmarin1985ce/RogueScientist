@@ -117,8 +117,8 @@ const idleWords = (p: ShareUse) => `"${p.path}" has ${shareWritten(p.share.machi
  * compute stands unused for longer than it has before, and one that never uses it is named ever more rarely.
  * It begins no turn of a compute manager; where none can work it is kept for the one that leads (Helpers.tellUnused).
  */
-export function idleSaid(store: Store, leadId: string, jobs: ComputeJob[], said: Map<string, number>, now = Date.now()): string | undefined {
-  const idle = sharesNow(store, leadId, jobs.map(j => shareJob(j, coresOf(j))), [], now).idle
+export function idleSaid(store: Store, leadId: string, jobs: ComputeJob[], said: Map<string, number>, now = Date.now(), busy?: ReturnType<typeof busyBySession>): string | undefined {
+  const idle = sharesNow(store, leadId, jobs.map(j => shareJob(j, coresOf(j))), [], now, busy).idle
   const fresh = idle.filter(p => p.idleMs! >= (said.get(p.path) ?? 0))
   if (!fresh.length) return undefined
   for (const p of fresh) said.set(p.path, p.idleMs! * 2)

@@ -461,6 +461,8 @@ describe("regressions from the review of the store and the session manager", () 
     await lab.send(id, "and a short one")
     expect(s.items.flatMap(i => (i.kind === "notice" && i.text.startsWith("Queued") ? [i.text] : [])).at(-1)).toBe("Queued for when this turn ends: and a short one")
     await lab.cancel(id); await lab.waitForTurn(id)
+    expect(s.items.some(i => i.kind === "notice" && i.text.endsWith(typed))).toBe(true)
+    expect(lab.takeUnsent(id)).toEqual([typed, "and a short one"])
     // the activity log: one line for the prompt, shortened with the mark, and the whole text kept beside it
     const logged = store.events({ type: "prompt" }).find(e => e.sessionId === id)!
     expect(logged.summary).toBe(`${first.slice(0, 199).trimEnd()}…`); expect(logged.summary.length).toBeLessThanOrEqual(200)

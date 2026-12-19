@@ -18,6 +18,20 @@ describe("config", () => {
     expect(loaded.exists).toBe(false); expect(loaded.issues).toHaveLength(0)
     expect(loaded.config.theme).toBe("roguescientist"); expect(loaded.config.keys.leader).toBe(DEFAULT_KEYS.leader)
   })
+  test("compute manager choices persist separately from the default agent", () => {
+    const path = join(tempDir(), "config.yaml")
+    expect(loadConfig(path).config.compute_manager).toBe("auto")
+    for (const choice of [{ provider: "codex-cli", model: "gpt-6-luna" }, "lead", "auto"]) {
+      const saved = updateConfig(raw => { raw.compute_manager = choice }, path)
+      expect(saved.issues).toEqual([])
+      expect(loadConfig(path).config).toMatchObject({ compute_manager: choice, default_agent: "auto", reasoning_effort: "high" })
+    }
+    for (const value of ["lowest", { provider: "codex-cli" }, { provider: "", model: "x" }, { provider: "a", model: 1 }, null]) {
+      const bad = validateConfig({ compute_manager: value })
+      expect(bad.issues).toMatchObject([{ path: "compute_manager", level: "error" }])
+      expect(bad.config.compute_manager).toBe("auto")
+    }
+  })
   test("bad values are reported with a way forward and do not stop the rest loading", () => {
     const { config, issues } = validateConfig({ theme: "nord", permission_mode: "yolo", mascot: "yes", limits: { max_retries: -1, max_messages: 5 }, keys: { palette: "ctrl+k", nonsense: "x", leader: "banana+" }, wat: 1 })
     expect(config.theme).toBe("nord"); expect(config.permission_mode).toBe("allow-all"); expect(config.limits.max_messages).toBe(5); expect(config.limits.max_retries).toBe(1)

@@ -24,7 +24,7 @@ import { computeCharts } from "./board/compute-scores"
 import { Feed } from "./board/feed"
 import { ComputeService } from "./compute/service"
 import { computeLeft, idleSaid, sharesSaid, standFacts, waitsNow } from "./collab/left"
-import { computeMap, jobsUsed, lookups, nowLine, ranWhere, runningHere, standsIdle, usedSince, type MachineNow, type UsageSample } from "./compute/now"
+import { sampleSessions, computeMap, jobsUsed, lookups, nowLine, ranWhere, runningHere, standsIdle, usedSince, type MachineNow, type UsageSample } from "./compute/now"
 import { watchUsage, type MachineUsage } from "./compute/usage"
 import { availableParallelism } from "node:os"
 import { mkdirSync, statSync, writeFileSync } from "node:fs"
@@ -505,7 +505,26 @@ Use '${launcher.replaceAll("'", "'\\''")}' for roguescientist commands. See comp
       return stopped.reduce<number>((a, b) => a + b, 0)
     }
     // what this computer is doing is said with each "go on": the agent decides from it how much to run side by side (compute/now.ts)
+    let sampling = false
+    let observed: Awaited<ReturnType<typeof sampleSessions>>
     stopUsage?.(); stopUsage = watchUsage(usage => {
+      // A native tool can run an entire solver without ever submitting a job. Preserve
+      // point samples while the conversation is active, even when no path asks for a machine.
+      const active = lab.activeSessions().filter(s => !s.elsewhere && s.record.status === "working" && lab.spaceOf(s) === "laboratory")
+      if (!sampling && active.length) {
+        sampling = true
+        void sampleSessions().then(sample => {
+          if (closing) return
+          observed = sample
+          for (const { record } of active) {
+            const use = sample?.get(record.id)
+            if (!use?.outside || use.outsideCores < 0.05) continue
+            store.logEvent({ sessionId: record.id, type: "compute.direct", source: "roguescientist",
+              summary: `Outside managed jobs, ${use.outside} programs used about ${use.outsideCores.toFixed(1)} cores at this sample.`,
+              data: { outsideCores: use.outsideCores, programs: use.outside } })
+          }
+        }).catch(() => {}).finally(() => { sampling = false })
+      } else if (!active.length) observed = undefined
       machineUsage = usage
       try { usageSeen.push({ at: Date.now(), cpu: usage.cpu, jobs: runningHere(compute.listJobs()).length }); if (usageSeen.length > 720) usageSeen.shift() } catch { /* this look is left out */ }
     }, 5000)
@@ -561,24 +580,38 @@ Use '${launcher.replaceAll("'", "'\\''")}' for roguescientist commands. See comp
       const said = latestBrief(s.items)?.brief.goal, goal = goalOfBrief(said)
       // a goal that is kept takes one thing from a later brief: the best result known of others, which is a fact
       // and ends nothing (the measure of whether the score moves, paceOf)
-      if (kept.has(id)) { if (goal?.known !== undefined) keeping.keeper?.know(id, goal.known); return }
       if (!goal) return
       const key = JSON.stringify(said)
+      if (kept.has(id)) {
+        if (goal.known !== undefined) keeping.keeper?.know(id, goal.known)
+        // A brief written under a person's active goal is already accounted for, even after a stop.
+        try { if (store.get<string | null>(`goal-brief:${id}`, null) !== key) store.set(`goal-brief:${id}`, key) } catch { /* still kept */ }
+        return
+      }
       try { if (store.get<string | null>(`goal-brief:${id}`, null) === key) return; store.set(`goal-brief:${id}`, key) } catch { return }
       const now = Date.now(), until = deadlineOf(goal, live.items, now)
       if (until !== undefined && until <= now) { lab.addNotice(id, "info", `The goal in the agent's brief was not taken up: the time you gave was up at ${clockAt(until)}.`); return }
       const refused = keeping.keeper?.start(id, { minutes: goal.minutes, turns: goal.turns, ...(until !== undefined ? { until } : {}) }, now, { objective: goal.objective, ...(goal.target ? { target: goal.target } : {}), ...(goal.known !== undefined ? { known: goal.known } : {}), byAgent: true, ...(quiet ? { quiet } : {}) })
       if (refused) lab.addNotice(id, "info", `The goal in the agent's brief was not taken up. ${refused}`)
     }
-    lab.onReply.push(s => takeGoal(s))
+    lab.onReply.push(s => { if (!closing) takeGoal(s) })
     // A turn that wrote attempts to the score file and ended with no goal anywhere: the work has a number and
     // nothing begins its next turn. That is said once, as what it is, and whether a goal belongs there is the
     // agent's to judge. Nothing is read from the person's sentence for this: only the brief and the score file.
     const goalMissed = new Set<string>()
     lab.onTurnEnd.push((s, end) => {
       const id = s.record.id
+      // The keeper may already have cleared a cancelled goal. Never adopt the old brief on that turn.
+      if (closing) return
+      if (end.reason !== "completed") {
+        // A cancelled turn can finish streaming a brief that onReply never saw.
+        // Remember it so a later unrelated reply or path request cannot revive it.
+        const said = latestBrief(end.items)?.brief.goal
+        if (said) store.set(`goal-brief:${id}`, JSON.stringify(said))
+        return
+      }
       takeGoal({ record: s.record, items: end.items })
-      if (end.reason !== "completed" || closing || kept.has(id) || goalMissed.has(id) || s.record.parentId || s.record.runId || lab.spaceOf(s) !== "laboratory") return
+      if (kept.has(id) || goalMissed.has(id) || s.record.parentId || s.record.runId || lab.spaceOf(s) !== "laboratory") return
       if (hasDelegates(end.items)) return // the request is answered with what is missing
       const all = [...s.history, ...s.items]
       if (latestBrief(all)?.brief.goal || all.some(i => i.kind === "user" && i.source === "collab" && i.text.startsWith(KEEP_OPENING))) return // it had a goal, and that has ended
@@ -858,7 +891,7 @@ Use '${launcher.replaceAll("'", "'\\''")}' for roguescientist commands. See comp
             if (!keeping.keeper?.paths?.(id)) { idleTold.delete(id); continue }
             const said = idleTold.get(id) ?? new Map<string, number>()
             idleTold.set(id, said)
-            const text = idleSaid(store, id, compute.listJobs(), said)
+            const text = idleSaid(store, id, compute.listJobs(), said, Date.now(), observed)
             // a compute manager reads it in roguescientist compute shares and is not woken for it. Where none can
             // work, it asks nothing of the one that leads at once and is said with the next thing that does
             // (Helpers.tellUnused)

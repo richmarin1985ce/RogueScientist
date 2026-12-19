@@ -74,6 +74,8 @@ test("the compute manager allots, a path's job runs only inside its share, a pat
   // the only machine of a share needs no naming
   const inside = await command("path", "submit", "--json", "--", process.execPath, "-e", "console.log(1)")
   expect(inside.exit).toBe(0); expect(JSON.parse(inside.out).provider).toBe("local")
+  const denied = await command("lead", "submit", "--runtime", "local", "--", "true")
+  expect(denied.err).toContain("A research path must submit this job")
   // the one that leads names its machine: nothing is chosen for it
   const unnamed = await command("lead", "submit", "--", "true")
   expect(unnamed.exit).not.toBe(0); expect(unnamed.err).toContain("Name the machine with --runtime")
@@ -98,7 +100,7 @@ test("the compute manager allots, a path's job runs only inside its share, a pat
   expect(answered.exit).toBe(0); expect(answered.out).toMatch(/^You were given: this computer \(8 cores\), Kaggle, until \d\d:\d\d\. Written as: local:8 kaggle\. The compute manager says: Kaggle for the long runs\. On Kaggle: Each job there has a machine of 4 processor cores to itself, and Kaggle runs at most 5 jobs on processors at once: more are refused \("Maximum batch CPU session count of 5 reached"\)\. Several runs can share one job's 4 cores\. Start this work as jobs/)
   // and it is told to start that work as jobs: a path given 12 cores ran 12 programs in its own shell, was listed as
   // running no job, and lost 6 of them to the next path that asked (a live run, 2026-12-18)
-  expect(answered.out).toEndWith("Start this work as jobs (roguescientist compute batch, or submit): what you start in your own shell is not tracked as a Compute job, and machines with no jobs running look idle to the next path that asks.\n")
+  expect(answered.out).toEndWith("Start this work as jobs (roguescientist compute batch, or submit): a shell program can appear in CPU samples, but only managed jobs have a job record, logs and a stop command.\n")
   // the path that was answered has heard it; a change it did not ask for is said with its next command, once
   expect((await command("path", "jobs")).err).not.toContain("changed this path's compute")
   await command("lead", "allot", "strips", "kaggle")
@@ -294,9 +296,17 @@ test("the standing says what the programs of each path keep busy, measured, also
     // given when it began, as in the run this was seen in
     setShare(store, "cut", { lead: "lead", path: "register-bound", machines: [{ id: "local", cores: 6 }], at: now - 16 * 60_000 })
     for (const n of ["a", "b", "c", "d", "e"]) { store.saveSession(session(`old-${n}`, { parentId: "lead", status: "idle", title: `↳ old-${n} · q` })); setShare(store, `old-${n}`, { lead: "lead", path: `old-${n}`, machines: [], at: now }) }
+    const direct = busyBySession([
+      "100 1 60.0 /bin/agy acp ROGUESCIENTIST_SESSION_ID=lead",
+      "101 100 325.0 ./solver",
+      "102 100 99.0 ./managed ROGUESCIENTIST_SESSION_ID=lead ROGUESCIENTIST_JOB_ID=job-1",
+    ].join("\n"))
+    const use = sharesNow(store, "lead", [], [], now, new Map([...busy, ...direct]))
+    expect(use.idle).toEqual([])
+    expect(sharesNowLines(use, 15)).toContain("The lead is using about 3.3 cores outside managed jobs right now.")
     const lines = sharesNowLines(sharesNow(store, "lead", [], [], now, busy), 15)
     // a path running no job is not taken for idle: in a live run the manager gave away 6 of 12 cores that 12 programs used
-    expect(lines[0]).toBe("register-bound (at work): has local:6; runs now no job, and has started none in the 16 min since it began; measured now, the programs it started keep 12.6 cores busy, 12.6 of them in 2 programs of its own shell, outside jobs")
+    expect(lines[0]).toBe("register-bound (at work): has local:6; runs now no job; measured now, the programs it started keep 12.6 cores busy, 12.6 of them in 2 programs of its own shell, outside jobs")
     expect(lines).toContain("Ended, and running nothing: 5 paths, the latest old-c, old-d, old-e.")
     // a shell program that only waits is not said as work of its own shell: "3.0 cores busy, 0.0 of them in 1 program of its own shell" (a live run)
     store.saveSession(session("job", { parentId: "lead", title: "↳ annealer · q", createdAt: now - 60_000 }))
@@ -634,3 +644,32 @@ test("a path runs no more jobs on this computer at once than the cores it was gi
   expect((await command("path", "submit", "--json", "--", process.execPath, "-e", "console.log(1)")).exit).toBe(0)
   for (const id of rows.experiments.map((e: { id: string }) => e.id)) await command("path", "stop", id)
 }, 60_000)
+
+test("simultaneous CLIs cannot spend the same final grant, including through --as", async () => {
+  const store = new Store(join(home, "roguescientist.db"))
+  try {
+    store.saveSession(session("lead", { space: "laboratory", status: "idle" }))
+    store.saveSession(session("path", { parentId: "lead" }))
+    setShare(store, "path", { lead: "lead", path: "one", machines: [{ id: "local", cores: 1 }], at: Date.now() })
+  } finally { store.close() }
+  const results = await Promise.all(Array.from({ length: 4 }, () =>
+    command("path", "submit", "--as", "path", "--json", "--", process.execPath, "-e", "await Bun.sleep(15000)")))
+  const started = results.filter(r => !r.exit).map(r => JSON.parse(r.out))
+  try {
+    expect(started).toHaveLength(1)
+    expect(started[0].sessionId).toBe("path")
+    for (const r of results.filter(r => r.exit)) expect(r.err).toContain("one more would run beyond")
+  } finally { for (const job of started) await command("path", "stop", job.id) }
+}, 30_000)
+
+test("a batch collects only each variant's own output, and invalid output declarations fail before dispatch", async () => {
+  const run = await command(undefined, "batch", "--runtime", "local", "--json", "--vary", "T0=0,500", "--output", "outT{T0}.csv",
+    "--", process.execPath, "-e", "await Bun.write('outT{T0}.csv', 'ok')")
+  expect(run.exit).toBe(0)
+  expect(JSON.parse(run.out).experiments.map((e: { status: string }) => e.status)).toEqual(["completed", "completed"])
+  const invalid = await command(undefined, "submit", "--runtime", "local", "--output", "outT{typo}.csv", "--", "true")
+  expect(invalid.err).toContain("Unresolved output")
+  mkdirSync(join(project, "out"))
+  const dir = await command(undefined, "submit", "--runtime", "kaggle", "--output", "out", "--", "true")
+  expect(dir.err).toContain("is a directory")
+}, 30_000)

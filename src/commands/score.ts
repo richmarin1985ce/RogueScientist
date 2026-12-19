@@ -3,7 +3,7 @@
  * and quick factual reading of the current score ledger.
  */
 import { readScoreFile } from "../board/judge"
-import { bestSteps, rowLabels } from "../board/score"
+import { bestSteps, comparison, comparisonText, rowLabels } from "../board/score"
 import { appendScoreRow, type ScoreRowInput } from "../board/score-write"
 import { shareOf } from "../compute/share"
 import { precise, preciseAll } from "../core/format"
@@ -50,6 +50,7 @@ export async function scoreCommand(rest: string[], flags: Flags, json: boolean):
       name: read.name,
       goal: read.goal,
       baseline: read.baseline,
+      comparison: comparison(read),
       noise: read.noise,
       tried: read.tried,
       failed: read.failed,
@@ -61,7 +62,9 @@ export async function scoreCommand(rest: string[], flags: Flags, json: boolean):
     const [score, own] = preciseAll([read.best?.score, read.own?.score])
     const best = read.best ? `best ${score} (row ${read.best.n}${read.best.row.path ? `, path ${read.best.row.path}` : ""}${rowLabels(read.best)})` : "no finite score yet"
     const meta = [read.name, read.goal ? `${read.goal} is better` : "", read.noise !== undefined ? `noise ${precise(read.noise)}` : ""].filter(Boolean)
-    if (read.best?.outside) meta.push(`best made here: ${own || "none yet"}`)
+    if (read.best?.outside && !summary.comparison) meta.push(`best made here: ${own || "none yet"}`)
+    if (read.baseline !== undefined) meta.push(`baseline ${precise(read.baseline)}`)
+    if (summary.comparison) meta.push(comparisonText(summary.comparison, !read.best?.outside))
     say(`${SCORE_FILE}: ${read.tried} ${read.tried === 1 ? "attempt" : "attempts"}, ${best}${meta.length ? ` (${meta.join(", ")})` : ""}.`)
     return 0
   }

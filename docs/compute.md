@@ -22,6 +22,13 @@ has run. When the rows are more than the pane holds, its last line says
 "↓ more below" and the mouse wheel scrolls to the rest. Drag the edge of its
 frame to make it taller.
 
+The list covers jobs submitted through Rogue Scientist. For programs an
+agent launches directly, `roguescientist compute shares` reports current
+CPU use when the operating system exposes it. While Laboratory agents
+work, the activity log records samples of that use as `compute.direct`.
+Short programs can fall between samples. Each sample describes one moment
+and cannot establish total CPU time.
+
 Under **Last jobs**, a job that was stopped says why: "stopped: goal ended",
 "stopped by agent", "stopped by you", "stopped at quit", "stopped: time
 limit" or "stopped: machine gone" (its Colab machine was given back). A
@@ -121,7 +128,8 @@ The optimizer checkpoint can continue a configuration through
 | --- | --- |
 | Inputs | When `inputs` are specified, Rogue Scientist copies those project-relative paths into the job's working directory. Colab jobs always use a staged directory |
 | Metrics | Write JSON Lines such as `{"epoch":1,"score":0.6,"loss":0.7}` to `ROGUESCIENTIST_METRICS_FILE` |
-| Outputs | Save them under `ROGUESCIENTIST_ARTIFACT_DIR` or declare files relative to the working directory |
+| Outputs | Save them under `ROGUESCIENTIST_ARTIFACT_DIR` or declare files relative to the working directory. Kaggle and Hugging Face require individual files for `--output`. |
+| Batch outputs | Use `--vary seed=1,2 --output result_{seed}.csv` with `{seed}` in the command. Each variant collects its own file. Repeating `--output` requires every listed file from every variant. |
 
 **The copy of the inputs** is removed when the job has ended;
 `inputs.json` in the job's folder keeps what each file was, by its digest.

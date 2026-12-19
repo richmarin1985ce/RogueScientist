@@ -618,6 +618,7 @@ describe("native adapter helpers", () => {
       await until(() => existsSync(dump) && readFileSync(dump, "utf8").includes("PATH="), 5000)
       const got = Object.fromEntries(readFileSync(dump, "utf8").split("\n").map(l => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]))
       expect(got.ROGUESCIENTIST_HOME).toBe(home)
+      if ((await import("../src/core/sandbox")).fenced()) expect(got.ROGUESCIENTIST_FENCED).toBe("1")
       expect(got.ROGUESCIENTIST_SESSION_ID).toBe("s-lead") // its own, not the one of a program it was started from
       expect(got.GEMINI_API_KEY).toBeUndefined() // a key of the person's is still not handed to it
       expect(got.ROGUESCIENTIST_EMBED_KEY).toBeUndefined()

@@ -180,8 +180,8 @@ Three mechanisms keep CPU overhead low on multi-hour runs:
   custom embedding credentials are stripped from agent `toolEnv`.
 - **Permission modes:** `allow-all` (default, logged), `ask`, `accept-edits`,
   and `read-only` (strict denial policy). User questions are never auto-answered.
-- **Filesystem write fence (`src/core/sandbox.ts`):** On macOS, agent commands,
-  searches, and local jobs run under `sandbox-exec`, restricting writes to the
+- **Filesystem write fence (`src/core/sandbox.ts`):** On macOS, Rogue Scientist command tools,
+  Antigravity sessions, searches and local jobs run under `sandbox-exec`, restricting writes to the
   project directory, Rogue Scientist home, temp folders, and package caches.
 - **Pinned runtime code (`src/core/pin.ts`):** Live agent CLI calls run an
   APFS-cloned snapshot in `$ROGUESCIENTIST_HOME/code/` so checkout edits do not

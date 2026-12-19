@@ -67,6 +67,11 @@ helper. The share used of the four windows `agy usage` prints (a week and
 five hours, for Gemini and for Claude and GPT) is read at the start and
 after each turn, and shown like Codex's and Claude's.
 
+Antigravity receives follow-ups when its current turn ends. This includes
+messages sent with `/steer`. If you stop the turn, Rogue Scientist returns
+unsent messages to the draft and keeps their full text in the conversation.
+You decide whether to send them again.
+
 **Claude subscription.** Rogue Scientist uses one tool-disabled CLI turn
 per model request.
 

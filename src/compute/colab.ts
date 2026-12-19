@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs"
 import { appendFile, lstat, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { insideFence } from "../core/sandbox"
 import { rogueScientistHome } from "../store/paths"
 import { childPath, readState, stateId, writeState } from "./state"
 import type { ComputeHardware, ComputeJob, ComputeProvider, ComputeResource, ComputeRuntime, ComputeUsage, RunContext, RunResult } from "./types"
@@ -62,6 +63,16 @@ function summarizeCliError(message: string): string {
     .join(" ").trim().slice(0, 550)
 }
 
+// The CLI writes settings, logs and history under HOME even with --config.
+// Give only that subprocess a writable home. The real Colab folder stays outside the fence.
+export function colabEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env, NO_COLOR: "1" }
+  if (!insideFence()) return env
+  const home = join(rogueScientistHome(), "compute", "colab", "home")
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  return { ...env, HOME: home }
+}
+
 const versions = new Map<string, Promise<void>>()
 async function requireVersion(args: [string, ...string[]]) {
   if (process.env.ROGUESCIENTIST_COLAB_COMMAND) return
@@ -69,7 +80,7 @@ async function requireVersion(args: [string, ...string[]]) {
   let check = versions.get(executable)
   if (!check) {
     check = (async () => {
-      const proc = Bun.spawn([...args, "version"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 10_000 })
+      const proc = Bun.spawn([...args, "version"], { env: colabEnv(), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 10_000 })
       const [output, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
       if (code !== 0 || !output.split("\n").includes(`Version: ${version}`)) {
         throw new Error(`Rogue Scientist expects Google Colab CLI ${version}. Install it with ${setup}.`)
@@ -100,7 +111,7 @@ async function call(args: string[], timeout = 25_000): Promise<string> {
   await requireVersion(full)
   await assertNoninteractiveAuth()
   const proc = Bun.spawn([...full, ...args], {
-    stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout, env: { ...process.env, NO_COLOR: "1" },
+    stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout, env: colabEnv(),
   })
   const began = Date.now()
   const [stdout, stderr, code] = await Promise.all([
@@ -472,7 +483,7 @@ export const colabProvider: ComputeProvider = {
     const unitsPerHour = Math.round((after.unitsPerHour - account.unitsPerHour) * 10_000) / 10_000
     if (!(unitsPerHour > 0)) throw new Error(`Colab's usage rate read ${account.unitsPerHour} units an hour before this machine came and ${after.unitsPerHour} once it was there, so what it uses an hour is not known. It is given back at once.`)
     keepRate(accelerator, unitsPerHour)
-    return { ...hardware, unitsPerHour, balanceUnits: account.balanceUnits }
+    return { ...hardware, unitsPerHour, balanceUnits: after.balanceUnits }
   },
   async hasRuntime(runtime: ComputeRuntime) {
     stateId(runtime.id)

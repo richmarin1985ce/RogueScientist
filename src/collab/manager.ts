@@ -13,7 +13,7 @@
  * turn of it: in its first live run (Santa, 2026-12-18) it was told two minutes after five paths began that none had
  * started a job, waited with `sleep` inside its turn, and took the one machine of a path that was still reading.
  * How long each share has stood unused is in roguescientist compute shares, which it reads when a turn has a reason. The
- * manager is an ordinary conversation of the agent that leads, on the model of it with the lowest list price, and
+ * manager has its own conversation on the model chosen in Settings (managerTarget), and
  * it works with the commands the one that leads had: roguescientist compute now, shares and allot (standing in
  * src/compute/share.ts). It starts no path and is told nothing of the scores.
  *
@@ -27,6 +27,8 @@
  * order they came, one turn at a time, and ends it with the goal. Where it cannot be started, or fails twice in a
  * row, `tell` returns false and the caller says the fact to the one that leads, who allots as before (MANAGER_NONE).
  */
+import { AUTO_MANAGER } from "../config/schema"
+import { stillReached } from "../core/limits"
 import type { Lab } from "../core/lab"
 import type { LiveSession } from "../core/session-types"
 import { MANAGER_TITLE } from "../core/name"
@@ -112,10 +114,24 @@ export function decidedNow(lab: Pick<Lab, "recentSessions" | "session" | "store"
 interface Managing { sessionId: string; busy: boolean; queue: ManagerFact[]; failed: number; begun: boolean }
 
 /** The model of an agent with the lowest list price, of those a path may be given: nothing where no price is known, and the agent takes its usual one. */
-export function lightest(lab: Pick<Lab, "modelsFor" | "models">, providerId: string): string | undefined {
-  const may = lab.modelsFor(providerId, "paths"), ids = may.length ? may : (lab.models.get(providerId) ?? []).map(m => m.id)
+export function lightest(lab: Pick<Lab, "modelsFor">, providerId: string): string | undefined {
+  const ids = lab.modelsFor(providerId, "paths")
   const priced = ids.flatMap(id => { const p = priceOf(id); return p ? [{ id, cost: p.input + p.output }] : [] }).sort((a, b) => a.cost - b.cost)
   return priced[0]?.id
+}
+
+/** Resolve once per manager. Never switch a running conversation or choose an unrelated service. */
+export function managerTarget(lab: Lab, lead: string) {
+  const choice = lab.config.compute_manager
+  const now = Date.now()
+  const usable = new Set(lab.pathChoices().filter(p => !stillReached(lab.limits.get(p.id), now)).map(p => p.id))
+  const available = (p: { provider: string; model: string }) =>
+    usable.has(p.provider) && lab.modelsFor(p.provider, "paths").includes(p.model)
+  if (typeof choice === "object" && available(choice)) return choice
+  // A custom API endpoint can replace the subscription provider under the same id.
+  if (choice !== "lead" && !lab.config.endpoints[AUTO_MANAGER.provider] && available(AUTO_MANAGER)) return AUTO_MANAGER
+  if (!usable.has(lead)) return undefined
+  return { provider: lead, model: lightest(lab, lead) ?? lab.usualFor(lead, "paths") }
 }
 
 export class ComputeManager {
@@ -173,17 +189,26 @@ export class ComputeManager {
   }
 
   private start(lead: LiveSession): Managing | undefined {
-    const leadId = lead.record.id, provider = lead.record.provider
+    const leadId = lead.record.id
     try {
-      const model = lightest(this.lab, provider)
+      const target = managerTarget(this.lab, lead.record.provider)
+      if (!target) {
+        this.give(leadId, "no eligible compute manager model is available")
+        return
+      }
+      const { provider, model } = target
+      const choice = this.lab.config.compute_manager
+      if (typeof choice === "object" && (choice.provider !== provider || choice.model !== model)) {
+        this.say.log(leadId, "manager.fallback", `Compute manager ${choice.provider} / ${choice.model} is unavailable. Using ${provider} / ${model ?? "default model"}.`)
+      }
       // at the least reasoning its model offers: it reads a few facts and sets shares, and the person wanted its
       // actions and no reasoning ("we dont need reasoning we need actions or decisions", 2026-12-18)
-      const session = this.lab.createSession({ target: { provider, ...(model ? { model } : {}), effort: "low" }, cwd: lead.record.cwd, title: MANAGER_TITLE, parentId: leadId, role: "helper", permissionMode: lead.permissionMode })
+      const session = this.lab.createSession({ target: { ...target, effort: "low" }, cwd: lead.record.cwd, title: MANAGER_TITLE, parentId: leadId, role: "helper", permissionMode: lead.permissionMode })
       const m: Managing = { sessionId: session.record.id, busy: false, queue: [], failed: 0, begun: false }
       setManager(this.lab.store, leadId, m.sessionId)
       setManagerNone(this.lab.store, leadId, false)
       this.at.set(leadId, m)
-      this.say.log(leadId, "manager.started", `Started the compute manager for "${lead.record.title}"`, { sessionId: m.sessionId, agent: provider, ...(model ? { model } : {}) })
+      this.say.log(leadId, "manager.started", `Started the compute manager for "${lead.record.title}" on ${provider}${model ? " / " + model : ""}`, { sessionId: m.sessionId, agent: provider, ...(model ? { model } : {}) })
       this.say.changed(leadId)
       return m
     } catch (err) {

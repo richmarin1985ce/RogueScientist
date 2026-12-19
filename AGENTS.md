@@ -11,6 +11,7 @@ See [docs/product.md](docs/product.md), [CONTRIBUTING.md](CONTRIBUTING.md), and 
 - Fixed UI vocabulary (not caught by tests): "Inbox", "conversations", "activity log", "agent", "Remove", "Sub agents", "research paths"; `Ctrl+G` = "menu", `Ctrl+P` = "commands".
 
 ## Verification & evidence
+- Keep automated tests offline with fixtures or `sim`. For live smoke tests, use the lowest-cost supported Codex model at low effort unless the test requires a specific model or provider. In the throwaway home's `config.yaml`, set `default_agent: codex-cli`, `default_model: gpt-6-luna` and `reasoning_effort: low`. Recheck the installed catalog and `src/core/prices.ts` when models change. Never fall back to a paid API without approval.
 - Add a regression test for confirmed bugs; never weaken tests or benchmarks to make a change pass.
 - Distinguish static checks, unit tests, simulation (`sim`), and live runs. Passing mocks or `sim` does not prove live correctness; state what was verified and what remains unproven.
 - Keep measured numbers separate from estimates, and distinguish wall-clock time, aggregate compute time, and estimated work.

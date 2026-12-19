@@ -82,7 +82,7 @@ Every key of the file, in four groups.
 | `startup` | `new` | `new` opens a fresh conversation on launch; earlier ones are in Recent and the session browser, and "Restore previous layout" in commands brings back last time's tabs and panes. `restore` reopens them automatically |
 | `default_mode` | `general` | `general` or `laboratory`: the mode of the first tab and of new tabs. Any tab can be switched with `Ctrl+G o` |
 | `keep_awake` | `true` | While an agent or a job is at work, keep the computer from going to sleep (macOS) |
-| `sandbox` | `true` | On macOS, agents' commands, searches and jobs on this computer write only in their project, Rogue Scientist's home, the temporary folders, the caches (`~/.cache`, `~/Library/Caches`, `~/.bun/install/cache`, `~/.npm`) and the folder where Google's Colab command keeps its log and settings (`~/.config/colab-cli`). What they read and the network are open. A write elsewhere fails with "Operation not permitted", and the command's result says where writes are allowed. `false` lets them write wherever you can. The row "Agents' commands" in Settings, and `roguescientist status`, say how it stands |
+| `sandbox` | `true` | On macOS, agents' commands, searches and jobs on this computer write only in their project, Rogue Scientist's home, the temporary folders and the caches (`~/.cache`, `~/Library/Caches`, `~/.bun/install/cache`, `~/.npm`). Fenced Colab commands keep their settings and logs under Rogue Scientist's home. What they read and the network are open. A write elsewhere fails with "Operation not permitted", and the command's result says where writes are allowed. `false` lets them write wherever you can. The row "Agents' commands" in Settings, and `roguescientist status`, say how it stands |
 
 ### Agents and models
 
@@ -106,15 +106,43 @@ The two values of `helpers`:
 
 ### Agents in research
 
-Four keys say what each agent, and each model of an agent, does in research.
+These settings control which agents and models take part in research.
 In Settings they are the rows under "Agents in research".
 
 | Key | Default | What it does |
 |---|---|---|
+| `compute_manager` | `auto` | Which agent and model allocate machines to research paths |
 | `thinks_only` | `["grok-cli", "antigravity", "openrouter", "nvidia", "google", "zai", "groq", "huggingface"]` | Agents kept for thinking: no research path is given to them |
 | `research_roles` | `{}` | What an agent does in research, where you chose it |
 | `model_roles` | `{}` | What one model of an agent does in research, where it is to differ from its agent |
 | `think_models` | `{}` | The models an agent is asked on when it only thinks |
+
+#### `compute_manager`
+
+Open **Settings → Agents in research → Compute manager**. Type part of
+an agent or model name and press Enter to select it. The choice applies
+when the next manager starts. It leaves the lead and running managers
+unchanged. The manager requests low reasoning effort.
+
+- **Automatic** (`auto`) prefers `gpt-6-luna` through Codex. If unavailable,
+  it follows the **Lead agent** setting.
+- **Lead agent** (`lead`) uses the lead provider's eligible model with the
+  lowest combined input and output list price. If prices are unknown,
+  it uses the provider's usual eligible model.
+- **A specific model** can belong to a different provider. For example,
+  to use Codex while Gemini leads, set the following in `config.yaml`.
+
+```yaml
+compute_manager:
+  provider: codex-cli
+  model: gpt-6-luna
+```
+
+Only models enabled for research paths are eligible. If a selected model
+is missing, disabled or on a provider with an active usage limit, the
+manager uses Automatic and records the fallback in the activity log.
+If no eligible choice remains, the lead handles requests. A provider's
+usual account limits and charges apply.
 
 #### `thinks_only`
 

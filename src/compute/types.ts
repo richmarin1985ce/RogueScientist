@@ -82,6 +82,7 @@ export interface TrialDecision {
 export type TrialOutcome = { status: "improved" | "worse" | "tied"; score: number; improvement: number } | { status: "unscored"; reason: string }
 
 export interface ComputeRequest {
+  sessionId?: string
   trial?: import("./trial").TrialPlan
   project: string
   runtimeId: string

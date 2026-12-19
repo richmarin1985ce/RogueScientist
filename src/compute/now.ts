@@ -14,6 +14,19 @@ import type { ComputeJob, ComputeResource, ComputeRuntime } from "./types"
 import { readUsage, type MachineUsage } from "./usage"
 import { toolEnv } from "../core/process"
 
+const processTable = () => process.platform === "linux"
+  ? ["ps", "axeww", "-o", "pid=,ppid=,pcpu=,args="]
+  : ["/bin/ps", "-A", "-E", "-ww", "-o", "pid=,ppid=,pcpu=,command="]
+
+/** Keep process arguments and environments out of the record. Read off the UI thread. */
+export async function sampleSessions(): Promise<Map<string, SessionBusy> | undefined> {
+  try {
+    const proc = Bun.spawn(processTable(), { env: { ...toolEnv(), LC_ALL: "C" }, timeout: 4000, stdout: "pipe", stderr: "ignore" })
+    const [code, table] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
+    if (!code) return busyBySession(table)
+  } catch { /* No measurement is available inside some sandboxes. */ }
+}
+
 /** What the programs started for one conversation do now, measured: in jobs or in its own shell. */
 export interface SessionBusy { cores: number; programs: number; outsideCores: number; outside: number }
 /**
@@ -33,9 +46,7 @@ export function busyBySession(table?: string): Map<string, SessionBusy> {
   let text = table
   if (text === undefined) {
     try {
-      const cmd = process.platform === "linux"
-        ? ["ps", "aeww", "-o", "pid=,ppid=,pcpu=,args="]
-        : ["/bin/ps", "-A", "-E", "-ww", "-o", "pid=,ppid=,pcpu=,command="]
+      const cmd = processTable()
       const read = Bun.spawnSync(cmd, { env: { ...toolEnv(), LC_ALL: "C" }, timeout: 5000, stdout: "pipe", stderr: "ignore" })
       if (!read.success) return out
       text = read.stdout.toString()
@@ -53,7 +64,7 @@ export function busyBySession(table?: string): Map<string, SessionBusy> {
     if (session) row.session = session
     rows.push(row); if (row.pid) byPid.set(row.pid, row)
   }
-  const agent = (r: Row) => /^(claude|codex|opencode|gemini|antigravity)$/.test(r.program.split("/").at(-1) ?? "")
+  const agent = (r: Row) => /^(claude|codex|opencode|gemini|antigravity|agy)$/.test(r.program.split("/").at(-1) ?? "")
   const worker = (r: Row) => /compute\/worker\.ts/.test(r.all)
   const ours = (r: Row) => /\/bin\/roguescientist|src\/main\.tsx/.test(r.all)
   const cli = (r: Row) => /\/bin\/roguescientist\b/.test(r.all) && !!r.session
@@ -273,7 +284,10 @@ export function jobsUsed(jobs: ComputeJob[], since: number, now = Date.now(), co
   const used = done.map(job => coresOf(job)!), longest = Math.max(...done.map(job => job.usage!.elapsedMs ?? 0))
   if (done.length === 1) return `The one job of 10 seconds or more that ended here ${span} ran for ${ran(Math.round(longest / 1000))} and used about ${coreWords(used[0]!)} of the ${cores} processor cores.`
   const average = used.reduce((sum, n) => sum + n, 0) / used.length
-  return `The ${done.length} jobs of 10 seconds or more that ended here ${span} used about ${coreWords(average)} of the ${cores} processor cores each on average and ${coreWords(Math.max(...done.map(peakOf)))} at most; the longest ran for ${ran(Math.round(longest / 1000))}.`
+  // Kernel CPU time at exit gives a mean, never a peak.
+  const peaks = done.every(job => job.usage?.cpuPeakPercent !== undefined || job.usage?.cpuPercent !== undefined)
+    ? ` and ${coreWords(Math.max(...done.map(peakOf)))} at most` : ""
+  return `The ${done.length} jobs of 10 seconds or more that ended here ${span} used about ${coreWords(average)} of the ${cores} processor cores each on average${peaks}; the longest ran for ${ran(Math.round(longest / 1000))}.`
 }
 
 /**

@@ -12,9 +12,7 @@
  * where they begin, and taking care of it is left to them. Nothing here tells a model what to try.
  */
 
-/** To the one that leads, with what it is told at its start in Laboratory mode. */
 export const KNOWN_OF_THE_LEAD = `## Known model drawbacks
 A model can anchor on the best file, favour ideas that already have numbers and overlook work that takes longer to pay off. It can overtrust its own evaluation. It knows far more than it uses and may declare success with time left. You can recognize this in your own work and countering it is yours.`
 
-/** To a research path, with its task. */
 export const KNOWN_OF_A_PATH = "Models often make the same first guess or stay close to the best file they see. You can recognize this in your own work and countering it is yours."

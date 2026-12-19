@@ -353,6 +353,7 @@ export interface ShareUse {
 }
 /** What the paths of a lead were given, taken together, held against what there is. */
 export interface SharesNow {
+  leadBusy?: ShareUse["busy"]
   paths: ShareUse[]
   /** Cores of this computer given to paths at work, where a number was given, and how many paths were given it with none. */
   localCores: number; localOpen: number
@@ -394,7 +395,7 @@ export function sharesNow(store: Store, leadId: string, jobs: ShareJob[], machin
     }
     return {
       path: x.share.path, sessionId: x.sessionId, atWork, share: x.share, running, never: !mine.length,
-      ...(atWork && !live.length && x.share.machines.length ? { idleMs: now - Math.max(started, lastEnd, given), ...(given > Math.max(started, lastEnd) ? { sinceGiven: true } : {}) } : {}),
+      ...(atWork && !live.length && !measured?.outside && x.share.machines.length ? { idleMs: now - Math.max(started, lastEnd, given), ...(given > Math.max(started, lastEnd) ? { sinceGiven: true } : {}) } : {}),
       ...(recent.length ? { coresUsed: recent.reduce((sum, j) => sum + j.cores!, 0) / recent.length } : {}),
       ...(measured ? { busy: measured } : {}),
       ...(failed ? { failed } : {}),
@@ -404,6 +405,7 @@ export function sharesNow(store: Store, leadId: string, jobs: ShareJob[], machin
   const local = working.flatMap(p => p.share.machines.filter(m => m.id === "local"))
   const given = new Set(working.flatMap(p => p.share.machines.map(m => m.id)))
   return {
+    ...(busy?.get(leadId)?.outsideCores ? { leadBusy: busy.get(leadId) } : {}),
     paths, localCores: local.reduce((sum, m) => sum + (m.cores ?? 0), 0), localOpen: local.filter(m => !m.cores).length,
     idle: working.filter(p => p.idleMs !== undefined && p.idleMs >= 2 * 60_000),
     unallotted: machines.filter(m => !given.has(m)),
@@ -419,7 +421,7 @@ export function sharesNowLines(now: SharesNow, cores: number): string[] {
   // A name at work is not said as ended too: a path that failed and was started again on another agent has the
   // same name, and the manager read three names both at work and "Ended, and running nothing" (Santa, r12, 2026-12-18).
   const atWork = new Set(now.paths.filter(p => p.atWork).map(p => p.path))
-  const done = (p: ShareUse) => !p.atWork && !Object.keys(p.running).length
+  const done = (p: ShareUse) => !p.atWork && !p.busy?.outside && !Object.keys(p.running).length
   const over = now.paths.filter(p => done(p) && !atWork.has(p.path))
   const lines = now.paths.filter(p => !done(p)).map(p => {
     const runs = Object.entries(p.running).map(([m, n]) => `${m} ${n}`).join(", ")
@@ -431,6 +433,7 @@ export function sharesNowLines(now: SharesNow, cores: number): string[] {
   })
   // counted, with the latest few named: the list grew with every path of the run, and the compute manager read 23
   // names of it with every ask (a live run, 2026-12-18)
+  if (now.leadBusy) lines.unshift(`The lead is using about ${now.leadBusy.outsideCores.toFixed(1)} cores outside managed jobs right now.`)
   if (over.length) lines.push(`Ended, and running nothing: ${over.length > 4 ? `${over.length} paths, the latest ${over.slice(-3).map(p => p.path).join(", ")}` : over.map(p => p.path).join(", ")}.`)
   const working = now.paths.filter(p => p.atWork).length
   if (working) {

@@ -379,7 +379,7 @@ describe("lab sessions", () => {
     await new Promise(r => setTimeout(r, 50))
     expect(stopped.record.status).toBe("idle")
     expect(typed(stopped)).toEqual(["slow count please"])
-    expect(said(stopped)).toEqual(["Queued for when this turn ends: queued follow-up with a second line", "Not sent, because the turn was stopped. Send it again if you still want it: queued follow-up with a second line", "Cancelled"])
+    expect(said(stopped)).toEqual(["Queued for when this turn ends: queued follow-up with a second line", "Not sent, because the turn was stopped. Send it again if you still want it: queued  follow-up\nwith a second line", "Cancelled"])
     expect(lab.takeUnsent(stopped.record.id)).toEqual(["queued  follow-up\nwith a second line"]) // as typed, for the message box
     expect(lab.takeUnsent(stopped.record.id)).toEqual([]) // handed over once
     expect(store.prompts(1)).toEqual(["queued  follow-up\nwith a second line"]) // and within reach of the prompt history

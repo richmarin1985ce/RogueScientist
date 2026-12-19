@@ -6,7 +6,7 @@ import { precise } from "../core/format"
 import { readScoreFile, scoreLines } from "./judge"
 import { paceNow, type Pace } from "./pace"
 import { KEEP_LIMITS, realGain, scoreStart, type PaceAsked } from "./plateau"
-import { beats, bestSteps, noiseOf } from "./score"
+import { beats, bestSteps, comparison, comparisonText, noiseOf } from "./score"
 import { seenTimes } from "./provenance"
 import { keptLast } from "../core/kept"
 import type { Item } from "../core/types"
@@ -139,7 +139,7 @@ export function parseKeep(text: string): { minutes: number; turns: number } | un
  * an attempt whose score is NaN was tried and failed. Undefined when there is no file that says.
  */
 export function bestScore(cwd: string, pace?: PaceAsked): {
-  best: number; goal: "min" | "max"; tried: number; note?: string
+  best: number; goal: "min" | "max"; tried: number; note?: string; comparison?: string
   /**
    * The best is a result from outside that is held here, and `own` is then the best that was made here, where there
    * is one. A score the person named to stop at is reached by a result made here (madeHere): the work is not ended
@@ -195,7 +195,9 @@ export function bestScore(cwd: string, pace?: PaceAsked): {
   // (a live run of ShareChat, 2026-12-11).
   const beyondSince = !!gained && [...bestSteps(read).real].some(k => k > gained.n)
   const ahead = (from: number) => pace?.target !== undefined && Number.isFinite(pace.target) && beats(pace.target, from, read.goal!)
+  const relative = comparisonText(comparison(read))
   return {
+    ...(relative ? { comparison: relative } : {}),
     best: read.best.score, ...(read.best.outside ? { outside: true as const, ...(read.own ? { own: read.own.score } : {}) } : {}), goal: read.goal, ...(read.name ? { name: read.name } : {}), ...(noise !== undefined ? { noise } : {}), tried: read.tried, ...(typeof note === "string" && note ? { note } : {}), since: read.rows.filter(r => r.n > n).length, ...(Number.isFinite(told) ? { at: told } : {}),
     ...(last ? { gained: { n: last.n, score: last.score, ...(before !== undefined ? { from: before } : {}), ...(Number.isFinite(written(last)) ? { at: written(last) } : {}), ...(typeof last.row.path === "string" && last.row.path.trim() ? { path: last.row.path.trim() } : {}), ...(last.outside ? { outside: true as const } : {}) } } : {}),
     ...(slow ? { pace: slow } : {}),

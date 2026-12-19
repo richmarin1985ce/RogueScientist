@@ -9,6 +9,7 @@ import type { AgentEvent, AgentSession, Availability, ModelInfo, OpenOptions, Pe
 import { antigravityLimit, antigravityUsage } from "../core/limits"
 import { CLIENT_INFO, Emitter, reportUnread } from "./emitter"
 import { asText, list, num, obj, str } from "../core/json"
+import { sandboxed } from "../core/sandbox"
 import { endChild, ownFirst, readLines, requireCwd, toolEnv } from "../core/process"
 
 type Json = Record<string, any>
@@ -101,7 +102,7 @@ class AntigravitySession implements AgentSession {
     if (!path) throw new Error("Antigravity CLI (agy) is unavailable")
     const cmd = [path, "acp"]
     this.em.emit({ type: "raw", direction: "out", data: `spawn ${cmd.join(" ")}` })
-    const proc = Bun.spawn(cmd, { cwd: this.dir, env: googleEnv(this.opts.sessionId), stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+    const proc = Bun.spawn(sandboxed(cmd, [this.dir]), { cwd: this.dir, env: googleEnv(this.opts.sessionId), stdin: "pipe", stdout: "pipe", stderr: "pipe" })
     this.proc = proc
     let lastErr = ""
     void readLines(proc.stdout as any, line => this.onLine(line))

@@ -36,6 +36,32 @@ function start(file?: string, ui = false) {
 }
 const outcome = (r: SaveResult) => (r.saved ? "saved" : r.reason)
 
+test("a cancelled Laboratory turn cannot reopen a goal from its brief", async () => {
+  const core = start(undefined, true)
+  const s = core.lab.createSession({ target: { provider: "sim" }, cwd: core.workspace.tab.cwd, space: "laboratory" })
+  const id = s.record.id
+  try {
+    const block = { type: "brief", title: "Packing", problem: "Pack squares", goal: { objective: "Find a smaller packing" } }
+    const item = { kind: "assistant" as const, id: "answer", ts: Date.now(), text: "```roguescientist\n" + JSON.stringify(block) + "\n```", streaming: false }
+    const { latestBrief } = await import("../src/core/blocks")
+    expect(latestBrief([item])?.brief.goal?.objective).toBe(block.goal.objective)
+    for (const reason of ["cancelled", "limit", "error"]) {
+      for (const end of core.lab.onTurnEnd) end(s, { reason, items: [item] })
+      expect(kept.has(id)).toBe(false)
+    }
+    s.items.push(item)
+    for (const reply of core.lab.onReply) reply(s)
+    expect(kept.has(id)).toBe(false)
+    core.store.set(`goal-brief:${id}`, null)
+    // A brief already seen during a person's goal cannot start another on a later reply.
+    kept.set(id, { objective: "Pack squares", since: Date.now(), until: Date.now() + 60_000 } as never)
+    for (const reply of core.lab.onReply) reply(s)
+    kept.delete(id)
+    for (const reply of core.lab.onReply) reply(s)
+    expect(kept.has(id)).toBe(false)
+  } finally { kept.delete(id); await core.shutdown(); core.store.close() }
+})
+
 test("a queued prompt does not hide a score claim in the turn that just ended", async () => {
   const core = start(undefined, true), cwd = core.workspace.tab.cwd
   let finishFirst: (() => void) | undefined
@@ -276,7 +302,7 @@ describe("what an agent is told about content Rogue Scientist can draw", () => {
     expect(told.length).toBeLessThan(13_000)
     expect(told).toContain('"type":"brief"'); expect(told).toContain("never call it a leaderboard score"); expect(told).toContain("Do not change the program that judges the work")
     // and what is known of models at research, as a fact about itself and with nothing of what to try
-    expect(told).toContain(KNOWN_OF_THE_LEAD); expect(KNOWN_OF_THE_LEAD).toContain("countering it is yours"); expect(KNOWN_OF_THE_LEAD).toContain("It knows far more than it uses"); expect(KNOWN_OF_THE_LEAD).not.toMatch(/\byou (?:should|must|have to)\b|\u2014/i)
+    expect(told).toContain(KNOWN_OF_THE_LEAD); expect(KNOWN_OF_THE_LEAD).toContain("countering it is yours"); expect(KNOWN_OF_THE_LEAD).toContain("It knows far more than it uses"); expect(KNOWN_OF_THE_LEAD).not.toMatch(/last run|10 path tasks|Santa/i); expect(KNOWN_OF_THE_LEAD).not.toMatch(/\byou (?:should|must|have to)\b|\u2014/i)
     // In General mode: the forms a reply can hold, and nothing of boards, score files or briefs
     const general = core.lab.createSession({ target: { provider: "sim" }, cwd })
     const plainly = core.lab.instructionsFor!(general)!

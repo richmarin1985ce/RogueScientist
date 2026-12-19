@@ -31,6 +31,15 @@ async function fixture(argv: string[], outputs: string[] = []) {
   }
 }
 
+test("a job ending before its first process sample still records CPU time", async () => {
+  const f = await fixture([process.execPath, "-e", "const end = Date.now()+90; while (Date.now()<end) {}"])
+  try {
+    expect((await localProvider.run(f.job, f.ctx)).status).toBe("completed")
+    expect(f.usage.cpuAveragePercent).toBeGreaterThan(0)
+    expect(f.usage.elapsedMs).toBeGreaterThan(0)
+  } finally { await f.clean() }
+})
+
 test("local compute keeps logs, streamed metrics and explicit output files", async () => {
   const f = await fixture(["/bin/sh", "-c", [
     'echo "training"; echo "validation" >&2',

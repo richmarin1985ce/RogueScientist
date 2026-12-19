@@ -50,7 +50,8 @@ nothing runs twice; a job you mean to run again gets a new name). Rogue Scientis
 needs with --needs and --minutes, and Rogue Scientist prints which machine it chose and why.
 Give --runtime local|kaggle|LEASE_ID when the person named a machine, or when the plan of the
 work gives this job one (the agent leading research plans who runs where). Use project-relative paths for inputs and
-outputs. For staged jobs, the command starts in a directory with the inputs.
+outputs. For a batch, --output result_{seed}.csv varies with --vary seed=1,2.
+Kaggle and Hugging Face take output files, one --output per file. For staged jobs, the command starts in a directory with the inputs.
 A job on Hugging Face (--runtime hf --flavor NAME --image IMAGE --minutes N) is paid by the minute from the
 account's prepaid credit, and is taken only on an account that pays that way: Rogue Scientist says what the job can
 cost at most. Its inputs and outputs travel with it, and the image needs Python 3.
@@ -110,7 +111,7 @@ class InvalidCommand extends Error {}
  * combination of the values of --vary KEY=A,B,C, written where {KEY} stands in it. Each has a short label: what it
  * varies, and a letter where the commands differ.
  */
-export function batchVariants(argv: string[], vary: string[]): Array<{ label: string; argv: string[] }> {
+export function batchVariants(argv: string[], vary: string[], outputs?: string[]) {
   const commands: string[][] = [[]]
   for (const arg of argv) { if (arg === ":::") commands.push([]); else commands[commands.length - 1]!.push(arg) }
   if (commands.some(c => !c.length)) throw new InvalidCommand("A command is missing before or after a :::.")
@@ -122,9 +123,12 @@ export function batchVariants(argv: string[], vary: string[]): Array<{ label: st
   })
   let combos: Array<Array<[string, string]>> = [[]]
   for (const k of keys) combos = combos.flatMap(c => k.values.map(v => [...c, [k.key, v] as [string, string]]))
+  const expand = (arg: string, combo: Array<[string, string]>) =>
+    combo.reduce((text, [k, v]) => text.split(`{${k}}`).join(v), arg)
   const out = commands.flatMap((command, i) => combos.map(combo => ({
     label: [commands.length > 1 ? "abcdefghijklmnopqrstuvwxyz"[i] ?? String(i + 1) : "", ...combo.map(([k, v]) => `${k}=${v}`)].filter(Boolean).join(" "),
-    argv: command.map(arg => combo.reduce((text, [k, v]) => text.split(`{${k}}`).join(v), arg)),
+    argv: command.map(arg => expand(arg, combo)),
+    ...(outputs ? { outputs: outputs.map(arg => expand(arg, combo)) } : {}),
   })))
   if (out.length < 2) throw new InvalidCommand("A batch is several experiments at once: give --vary KEY=A,B,C, or several commands separated by :::. One experiment is roguescientist compute submit.")
   return out
@@ -190,7 +194,7 @@ function parse(command: Command, args: string[]) {
  * 2026-12-18) a path given 12 cores started 12 programs in its own shell six seconds later; the manager read "runs
  * now no job, and has started none in the 8 min since it began" and gave 6 of them to the next path that asked.
  */
-export const AS_JOBS = "Start this work as jobs (roguescientist compute batch, or submit): what you start in your own shell is not tracked as a Compute job, and machines with no jobs running look idle to the next path that asks."
+export const AS_JOBS = "Start this work as jobs (roguescientist compute batch, or submit): a shell program can appear in CPU samples, but only managed jobs have a job record, logs and a stop command."
 
 function numberOption(value: string | undefined, name: string): number | undefined {
   if (value === undefined) return undefined
@@ -326,7 +330,7 @@ export async function runComputeCli(args: string[]): Promise<number> {
         }
         // Where the conversation is known and where it stands cannot be read, nothing is started: read as standing
         // nowhere, a path's job was given the ordinary choice of machine, outside its share (an outside review, 2026-12-15).
-        const asked = opt("as") ?? process.env.ROGUESCIENTIST_SESSION_ID
+        const asked = process.env.ROGUESCIENTIST_SESSION_ID ?? opt("as")
         const stands = (() => {
           let store: Store | undefined
           try { store = new Store(); return { ...standing(store, asked), over: overRefusal(store, asked) } }
@@ -371,7 +375,7 @@ export async function runComputeCli(args: string[]): Promise<number> {
           // several submits and a wait, and agents were told so; they ran one small experiment at a time all the
           // same, and a run used 140 seconds of compute in 12 minutes (2026-12-08). The wide way has to be the easy one.
           if (runtimeId === "hf") throw new InvalidCommand("A batch is not started on Hugging Face: each of its jobs is paid from the account's credit. Submit them one by one, with --flavor and --image.")
-          const variants = batchVariants(commandArgs, options.get("vary") ?? [])
+          const variants = batchVariants(commandArgs, options.get("vary") ?? [], options.get("output"))
           const idea = opt("name") ?? "batch", batch = `batch-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
           const began = Date.now(), started: Array<{ label: string; job: ComputeJob }> = [], refused: Array<{ label: string; why: string }> = []
           for (const v of variants) {
@@ -379,7 +383,7 @@ export async function runComputeCli(args: string[]): Promise<number> {
             try {
               started.push({ label: v.label, job: await service.submit({
                 project, argv: v.argv, name: `${idea} · ${v.label}`, runtimeId, batch: { id: batch, name: idea, label: v.label },
-                inputs: options.get("input"), outputs: options.get("output"), maxMinutes: numberOption(opt("minutes"), "minutes"), needs,
+                sessionId: asked, inputs: options.get("input"), outputs: v.outputs, maxMinutes: numberOption(opt("minutes"), "minutes"), needs,
                 ...(options.get("competition") || options.get("dataset") ? { kaggle: { competitions: options.get("competition"), datasets: options.get("dataset") } } : {}),
               }) })
             } catch (error) { refused.push({ label: v.label, why: error instanceof Error ? error.message : String(error) }) }
@@ -408,7 +412,7 @@ export async function runComputeCli(args: string[]): Promise<number> {
             // paid from the account's prepaid credit, and only there (service.ts): what the job can cost is said with it
             const started = await service.submitHfOnCredit({
               project, argv: commandArgs, name: opt("name"), runtimeId, trial, operationId: opt("operation-id"),
-              inputs: options.get("input"), outputs: options.get("output"), maxMinutes: numberOption(opt("minutes"), "minutes"), needs,
+              sessionId: asked, inputs: options.get("input"), outputs: options.get("output"), maxMinutes: numberOption(opt("minutes"), "minutes"), needs,
             }, opt("flavor") ?? "", opt("image") ?? "")
             emit(started.job, jobLine)
             process.stderr.write(safe(`This job can cost up to ${usd(started.most)}: ${started.job.hf!.flavor} at ${usd(started.rate * 60)} an hour, for at most ${started.job.deadlineAt ? Math.round((started.job.deadlineAt - started.job.createdAt) / 60_000) : "?"} minutes, paid from the account's credit. With it started, about ${usd(started.left)} of the credit is free.`) + "\n")
@@ -417,7 +421,7 @@ export async function runComputeCli(args: string[]): Promise<number> {
           submitted = await service.submit({
             project, argv: commandArgs, name: opt("name"), runtimeId, operationId: opt("operation-id"),
             trial,
-            inputs: options.get("input"), outputs: options.get("output"), maxMinutes: numberOption(opt("minutes"), "minutes"), needs,
+            sessionId: asked, inputs: options.get("input"), outputs: options.get("output"), maxMinutes: numberOption(opt("minutes"), "minutes"), needs,
             ...(options.get("competition") || options.get("dataset") ? { kaggle: { competitions: options.get("competition"), datasets: options.get("dataset") } } : {}),
           })
         } catch (error) {
@@ -533,10 +537,10 @@ export async function runComputeCli(args: string[]): Promise<number> {
           // shares: every path with what it was given and what it runs now, and what was asked and not answered
           const jobs = service.listJobs()
           const used = sharesNow(store, reads!, jobs.map(j => shareJob(j, coresOf(j))), (service.lastDiscovered() ?? []).filter(r => r.status === "available").map(r => r.id), Date.now(), busyBySession())
-          const rows = used.paths.map(p => ({ path: p.path, state: p.atWork ? "at work" : "ended", has: shareWritten(p.share.machines), running: p.running, ...(p.idleMs !== undefined ? { idleMs: p.idleMs } : {}), ...(p.coresUsed !== undefined ? { coresUsed: p.coresUsed } : {}) }))
+          const rows = used.paths.map(p => ({ path: p.path, state: p.atWork ? "at work" : "ended", has: shareWritten(p.share.machines), running: p.running, busy: p.busy, ...(p.idleMs !== undefined ? { idleMs: p.idleMs } : {}), ...(p.coresUsed !== undefined ? { coresUsed: p.coresUsed } : {}) }))
           const said = sharesNowLines(used, availableParallelism())
           const open = asksOf(store, reads!).filter(a => !a.answeredAt && !a.closedAt).map(a => ({ path: a.path, at: a.at, text: a.text }))
-          emit({ shares: rows, asks: open, localCores: used.localCores, unallotted: used.unallotted }, () => (rows.length ? said.map(l => l + "\n").join("") : "No path has been given compute yet.\n")
+          emit({ shares: rows, asks: open, leadBusy: used.leadBusy, localCores: used.localCores, unallotted: used.unallotted }, () => (said.length ? said.map(l => l + "\n").join("") : "No path has been given compute yet.\n")
             + (open.length ? open.map(a => `Asked by ${a.path} at ${clockOf(a.at)}, not answered: ${a.text}\n`).join("") : ""))
           await idle()
           return 0

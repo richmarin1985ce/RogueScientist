@@ -313,7 +313,7 @@ describe("helpers on request", () => {
     const [kid] = t.children(lead)
     expect(kid!.title).toBe("↳ anneal · say hello")
     const brief = (t.lab.session(kid!.id)!.items.find(i => i.kind === "user") as { text: string }).text
-    expect(brief).toContain("Models often make the same first guess"); expect(brief).toContain("countering it is yours")
+    expect(brief).toContain("Models often make the same first guess"); expect(brief).not.toContain("In the last run a path"); expect(brief).toContain("countering it is yours")
     expect(brief).toContain('## Research path anneal'); expect(brief).toContain('roguescientist score add --path anneal --note "what changed" for every attempt')
     expect(brief).not.toContain("roguescientist goal")
     expect(brief).toContain("This Mac now: 3% of its 15 processor cores busy"); expect(brief).toContain("You have about 15 minutes: Rogue Scientist ends your work then")
@@ -376,7 +376,7 @@ describe("helpers on request", () => {
     expect(shareOf(t.lab.store, grown.id)).toMatchObject({ owner: grown.id, share: { path: "grow", machines: [] } })
     const grownTask = (t.lab.session(grown.id)!.items.find(i => i.kind === "user") as { text: string }).text
     // no machine at the start: it says what it has ready to run when it has it (compute/share.ts)
-    expect(grownTask).toContain('You hold no machine at the start. A compute manager, another agent, gives machines to work that is ready to run: when a program is written and has run on a small case, say what is to run, roguescientist compute ask "what runs, how many at the same time, for about how long". It answers in seconds, for that piece of work and its length, and the next piece is asked for the same way. In an earlier run a path asked first, was given 14 cores, and wrote its program for 5 minutes while they stood unused. Programs you start in your own shell use this computer\'s cores as jobs do, so they are asked for too. No more of your jobs run on this computer at once than the cores you were given. While you write or read code, a longer run of your best program can go on beside it, and is asked for the same way: in the last runs this computer stood about half unused while every path was writing or reading code. roguescientist compute mine says what you hold.')
+    expect(grownTask).toContain('You hold no machine at the start. A compute manager, another agent, gives machines to work that is ready to run: when a program is written and has run on a small case, say what is to run, roguescientist compute ask "what runs, how many at the same time, for about how long". It answers in seconds, for that piece of work and its length, and the next piece is asked for the same way. Programs you start in your own shell use this computer\'s cores as jobs do, so they are asked for too. No more of your jobs run on this computer at once than the cores you were given. While you write or read code, a longer run of your best program can go on beside it, and is asked for the same way. roguescientist compute mine says what you hold.')
     expect(grownTask).not.toContain("keep it busy")
     // what stands free is not said beside it: a path that read "about 14 of its 15 processor cores free" there started
     // 14 programs in its own shell and asked nobody (a fresh live run, 2026-12-18)
@@ -530,13 +530,13 @@ describe("helpers on request", () => {
     // and was invited to ("Where a question needs particular compute, say so in its task")
     expect(ORCHESTRATE).toContain("write no cores, machines or services into a task or into a file the paths read")
     expect(ORCHESTRATE).not.toContain("say so in its task")
-    // and why a service named in a task misleads the path: it was written into every task after that (a live run)
-    expect(ORCHESTRATE).toContain('"free Kaggle runs are available" into them, and a path holds no machine until the manager gives it one, so a job on Kaggle it was not given is refused.')
+    expect(ORCHESTRATE).toContain("A path can use a machine only after the manager grants it.")
+    expect(ORCHESTRATE).toContain("running solvers directly in your shell or through native tools")
     // the manager gives machines to work that is ready, for its length, and is told of no path that only started
     for (const has of ["A path holds no machine until it has something ready to run.", "roguescientist compute allot PATH MACHINES --minutes N gives a path machines for one piece of work.", "When the time is over the machines are free again by themselves", "A turn of yours begins with what a path asks for", "Your next turn comes with the next ask and with nothing else, not when machines are free again"]) expect(COMPUTE_MANAGER("FORM", "REPLY", "NEEDS")).toContain(has)
     expect(COMPUTE_MANAGER("FORM", "REPLY", "NEEDS")).not.toMatch(/paths that started|a path that ended/)
-    // what it did in a live run, said as a fact: it left 4 cores with a path that ran nothing on them twice (Santa, r13)
-    expect(COMPUTE_MANAGER("FORM", "REPLY", "NEEDS")).toContain('In the last run you answered "no change" to a path that asked for 9 processes while another path had held 4 cores for 5 minutes and started nothing on them')
+    expect(COMPUTE_MANAGER("FORM", "REPLY", "NEEDS")).toContain("leave cores with a path that has no work running")
+    expect(COMPUTE_MANAGER("FORM", "REPLY", "NEEDS")).not.toContain("In the last run")
     for (const has of ["roguescientist compute now", "roguescientist compute shares", "roguescientist compute allot PATH MACHINES", "You start no path and change no task.", "## Known model drawbacks", "do not wait, sleep or look again inside a turn", "REPLY", "WHY is NEEDS.", "and no other word of yours"]) expect(COMPUTE_MANAGER("FORM", "REPLY", "NEEDS")).toContain(has)
     // the reason names the work: the first live replies gave the machines as the reason for the machines
     expect(NEED_FORM).toContain("It names the work and never the machines")
@@ -1730,6 +1730,52 @@ describe("where a helper is recorded", () => {
 // cores or unused GPU hours as its reason for 10: "it is in pressure to use always more sub agents", and then that
 // the one that leads does the research as a scientist does and another agent makes the best use of the compute.
 describe("the compute manager", () => {
+  test("a different agent manages compute at low effort, and a change applies to the next manager", async () => {
+    const t = await setup({}, [claude, { ...codex, id: "codex-cli" }])
+    t.lab.models.set("codex-cli", ["gpt-6-luna", "gpt-6.2-sol"].map(id => ({ id, label: id })))
+    t.lab.models.set("claude", ["opus", "haiku"].map(id => ({ id, label: id })))
+    const lead = t.lab.createSession({ target: { provider: "claude", model: "opus" }, cwd: t.dir, space: "laboratory" })
+    const id = lead.record.id
+    const ready = () => t.lab.session(t.helpers.manager.ready(id)!.sessionId)!
+    const first = ready()
+    expect(first.record).toMatchObject({ provider: "codex-cli", model: "gpt-6-luna" })
+    expect(first.effort).toBe("low")
+    t.lab.config.compute_manager = { provider: "codex-cli", model: "gpt-6.2-sol" }
+    expect(ready().record.id).toBe(first.record.id)
+    await t.helpers.manager.end(id)
+    expect(ready().record).toMatchObject({ provider: "codex-cli", model: "gpt-6.2-sol" })
+    expect(lead.record).toMatchObject({ provider: "claude", model: "opus" })
+    await t.helpers.manager.end(id)
+    t.lab.config.compute_manager = "lead"
+    expect(ready().record).toMatchObject({ provider: "claude", model: "haiku" })
+    await t.helpers.manager.end(id)
+    await t.lab.shutdown()
+  })
+
+  test("an unavailable choice falls back without using disabled models or exhausted providers", async () => {
+    const t = await setup({ compute_manager: { provider: "missing", model: "gone" } }, [claude, { ...codex, id: "codex-cli" }])
+    t.lab.models.set("codex-cli", [{ id: "gpt-6-luna", label: "Luna" }])
+    t.lab.models.set("claude", [{ id: "haiku", label: "Haiku" }, { id: "opus", label: "Opus" }])
+    const lead = t.lab.createSession({ target: { provider: "claude" }, cwd: t.dir, space: "laboratory" })
+    const id = lead.record.id
+    const ready = () => t.lab.session(t.helpers.manager.ready(id)!.sessionId)!
+    expect(ready().record.model).toBe("gpt-6-luna")
+    expect(t.store.events({ type: "manager.fallback" }).length).toBe(1)
+    await t.helpers.manager.end(id)
+    t.lab.config.endpoints["codex-cli"] = { name: "Custom endpoint", base_url: "https://example.invalid" }
+    expect(ready().record.model).toBe("haiku")
+    await t.helpers.manager.end(id)
+    delete t.lab.config.endpoints["codex-cli"]
+    t.lab.limits.set("codex-cli", { at: Date.now(), reached: "weekly", windows: [{ name: "weekly", usedPercent: 100, resetsAt: Date.now() + 60000 }] })
+    t.lab.config.model_roles = { claude: { haiku: "off" } }
+    expect(ready().record.model).toBe("opus")
+    await t.helpers.manager.end(id)
+    t.lab.config.research_roles = { claude: "think" }
+    expect(t.helpers.manager.ready(id)).toBeUndefined()
+    expect(managerOf(t.store, id)).toBeUndefined()
+    await t.lab.shutdown()
+  })
+
   const COMPUTE_WORDS = /This computer has|Given to no path|is not in use|has no path now|with no path|stands unused|compute allot|GPU hours/
   test("in the Laboratory a compute manager is there from the first path on and is told nothing until a path asks, and the one that leads reads nothing of machines", async () => {
     const t = await setup({ permission_mode: "allow-all" })

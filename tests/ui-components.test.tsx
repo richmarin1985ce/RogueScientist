@@ -1592,6 +1592,27 @@ describe("settings", () => {
     expect((await settings()).lines()).not.toContain("ACCOUNTS FOR RESEARCH")
   })
 
+  test("the compute manager picker lists eligible models and saves only its own selection", async () => {
+    for (const [W, H] of [[120, 44], [66, 30]] as const) {
+      const t = await settings({ W, H, goTo: "Compute manager", research: { model_roles: { claude: { "sim-large": "think" } } } })
+      expect(t.cursor()).toContain("Compute manager")
+      await t.enter()
+      expect(t.text()).toContain("Settings · Compute manager")
+      expect(t.text()).toContain("Automatic")
+      expect(t.text()).toContain("Lead agent")
+      expect(t.text()).not.toContain("sim-large")
+      await t.to("sim-small")
+      await t.enter()
+      expect(t.calls.edits).toEqual([{ compute_manager: { provider: "claude", model: "sim-small" } }])
+      expect(t.cursor()).toContain("Compute manager")
+    }
+    const t = await settings({ goTo: "Compute manager", refuse: true, research: { compute_manager: { provider: "missing", model: "gone" } } })
+    expect(t.cursor()).toContain("Unavailable")
+    await t.enter(); await t.enter()
+    expect(t.calls.edits).toEqual([{ compute_manager: "auto" }])
+    expect(t.text()).toContain("Settings · Compute manager")
+  })
+
   test("an agent in research opens its models: each does what its agent does, or has a word of its own, and one that thinks can be marked", async () => {
     const t = await settings({ research: { research_roles: { claude: "think" }, model_roles: { claude: { "sim-small": "paths", "sim-gone": "off" } }, think_models: { claude: ["sim-large", "sim-small"] } } })
     const row = async (re: RegExp) => { for (let i = 0; i < 60 && !re.test(t.cursor()); i++) await t.key("ARROW_DOWN"); expect(t.cursor()).toMatch(re) }

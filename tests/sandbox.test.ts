@@ -21,10 +21,8 @@ describe("the fence round agents' commands", () => {
     // what is read and the network are not named: they stay as they are
     expect(p).not.toMatch(/network|file-read/)
     expect(writable([cwd])).toContain(join(homedir(), ".cache"))
-    // the Colab command writes its log and settings in its own folder and stops where it cannot: fenced, every agent's
-    // compute allocate was refused as "not signed in" while the Compute pane said Colab was ready (a live run, 2026-12-17)
-    expect(writable([cwd]).some(p => p.endsWith(join(".config", "colab-cli")))).toBe(true)
-    expect(p).toContain(join(".config", "colab-cli"))
+    expect(writable([cwd])).not.toContain(join(homedir(), ".config", "colab-cli"))
+    expect(p).not.toContain(join(".config", "colab-cli"))
     // the setting turns it off, and a program inside the fence is not wrapped again (sandbox-exec cannot nest)
     process.env.ROGUESCIENTIST_SANDBOX = "off"
     expect(fenced()).toBe(false); expect(sandboxed(["ls"], [cwd])).toEqual(["ls"]); expect(fenceWords()).toStartWith("off")
@@ -36,7 +34,8 @@ describe("the fence round agents' commands", () => {
   test.skipIf(!mac)("a write inside the project works, one outside is refused and said in one line, and the network is open", async () => {
     const cwd = tempDir("roguescientist-fence-work-")
     // a folder of the person's that is not temporary: in the home, where a stray write would do harm
-    const outside = mkdtempSync(join(homedir(), ".roguescientist-fence-test-")); left.push(outside)
+    // A throwaway HOME can itself be under /tmp, which is writable inside the fence.
+    const outside = mkdtempSync(join("/private/var/tmp", ".roguescientist-fence-test-")); left.push(outside)
     const inside = await run.run({ command: "echo kept > here.txt && cat here.txt" }, cwd, new AbortController().signal)
     expect(inside).toMatchObject({ ok: true, output: "kept\n" }); expect(readFileSync(join(cwd, "here.txt"), "utf8")).toBe("kept\n")
     const refused = await run.run({ command: `echo stray > ${join(outside, "stray.txt")}` }, cwd, new AbortController().signal)

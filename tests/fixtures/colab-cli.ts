@@ -16,7 +16,7 @@ switch (command) {
       // the account's rate is what its machines use: a machine held adds the scenario's rate
       const held = existsSync(configFile)
       if (held && scenario.usageFailsHeld) { console.error("[colab] Error: the usage request failed."); process.exit(1) }
-      console.log(`Current balance: ${scenario.balance ?? "3.14"} compute units\nUsage rate: ${(held ? Number(scenario.rate ?? 0) : 0).toFixed(2)}/hr\nActive assignments: ${held ? 1 : 0}`)
+      console.log(`Current balance: ${(held ? scenario.balanceHeld : undefined) ?? scenario.balance ?? "3.14"} compute units\nUsage rate: ${(held ? Number(scenario.rate ?? 0) : 0).toFixed(2)}/hr\nActive assignments: ${held ? 1 : 0}`)
     }
     break
   case "sessions":

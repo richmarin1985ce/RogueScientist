@@ -337,7 +337,11 @@ async function run(job: ComputeJob, ctx: RunContext): Promise<RunResult> {
     const results = await logs
     clearTimeout(drain)
     for (const result of results) if (result.status === "rejected") ctx.log(`Could not read process output: ${failure(result.reason)}\n`)
-    ctx.usage({ ...usage, elapsedMs: performance.now() - started })
+    // In a macOS sandbox ps can be unavailable. The kernel still reports CPU time at exit.
+    const elapsedMs = performance.now() - started
+    const micros = looks ? undefined : proc.resourceUsage()?.cpuTime.total
+    if (micros !== undefined && elapsedMs > 0) usage.cpuAveragePercent = Number(micros) / (10 * elapsedMs)
+    ctx.usage({ ...usage, elapsedMs })
     await rm(marker, { force: true })
   }
   const artifactErrors = await collectOutputs(job, ctx)

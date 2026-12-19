@@ -231,6 +231,40 @@ export function readScore(rows: Iterable<{ n: number; row: Record<string, unknow
   const breaks = breaksOf(best?.row)
   return { goal, baseline, name: column === "score" ? measure ?? name : name, ...(noise !== undefined ? { noise } : {}), ...(breaks ? { breaks } : {}), rows: tried, best, ...(own ? { own } : {}), tried: tried.length, failed: tried.filter(t => !t.none && !Number.isFinite(t.score)).length, unscored: tried.filter(t => t.none).length, taken: new Set(back.keys()) }
 }
+/** Compare like measures only. A reported number never changes the best or satisfies a goal. */
+export function comparison(read: ScoreRead) {
+  const { goal, own } = read
+  if (!goal || !own) return
+  let reference: ScoreRow | undefined, outside: ScoreRow | undefined
+  for (const t of read.rows) {
+    if (!Number.isFinite(t.score)) continue
+    if (t.out?.by === "reference") {
+      const named = typeof t.row.name === "string" ? t.row.name.trim() : ""
+      if ((named && named !== read.name) || (t.of && read.name && !named && t.of !== read.name)) continue
+      if (t.row.goal && t.row.goal !== goal) continue
+      if (!reference || beats(t.score, reference.score, goal)) reference = t
+    } else if (!t.out && t.outside && (!outside || beats(t.score, outside.score, goal))) outside = t
+  }
+  if (!reference && !outside) return
+  const against = (r: ScoreRow) => ({
+    n: r.n, score: r.score, source: wordsOf(r.row.source),
+    advantage: goal === "min" ? r.score - own.score : own.score - r.score,
+  })
+  return { own: own.score, ...(reference ? { reference: against(reference) } : {}), ...(outside ? { outside: against(outside) } : {}) }
+}
+
+export function comparisonText(c: ReturnType<typeof comparison>, ownShown = false): string {
+  if (!c) return ""
+  const words = (label: string, other: typeof c.reference) => {
+    if (!other) return ""
+    const gap = other.advantage
+    const difference = gap === 0 ? "tied with" : `${precise(Math.abs(gap))} ${gap > 0 ? "ahead of" : "behind"}`
+    return `${difference} ${label} ${precise(other.score)}`
+  }
+  const gaps = [words("reported", c.reference), words("imported", c.outside)].filter(Boolean).join(", ")
+  return ownShown ? gaps : `Own ${precise(c.own)}, ${gaps}`
+}
+
 /** What a row says its result breaks, a rule of the task about what a result may use: nothing where it says none. */
 export function breaksOf(row: Record<string, unknown> | undefined): string | undefined {
   const said = row?.breaks

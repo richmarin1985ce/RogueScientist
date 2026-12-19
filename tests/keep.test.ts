@@ -967,6 +967,8 @@ describe("what the computer is doing now, for the agent that decides", () => {
     expect(jobUsed(job("unmeasured", 202, undefined), 15)).toBeUndefined()
     const jobs = [job("a", 202, 99), job("b", 95, 101), job("c", 30, 400), job("short", 4, 99), job("away", 300, 99, { provider: "kaggle" })]
     expect(jobsUsed(jobs, at, at + 600_000, 15)).toBe("The 3 jobs of 10 seconds or more that ended here in that time used about 2.0 of the 15 processor cores each on average and 4.0 at most; the longest ran for 3m.")
+    const meanOnly = job("no-ps", 24, undefined, { usage: { elapsedMs: 24000, cpuAveragePercent: 90 } })
+    expect(jobsUsed([meanOnly, meanOnly], at, at + 600_000, 15)).not.toContain("at most")
     expect(jobsUsed(jobs.slice(0, 1), at, at + 600_000, 15, "in the last 30 minutes")).toBe("The one job of 10 seconds or more that ended here in the last 30 minutes ran for 3m and used about 1.0 of the 15 processor cores.")
     expect(jobsUsed(jobs, at + 250_000, at + 600_000, 15)).toBeUndefined()
   })
@@ -1140,4 +1142,21 @@ describe("what the agent needs, on the card that waits for the person", () => {
     expect(need[cut.length - 1]).toBe(" ")
     expect(atWord("send the file")).toBe("send the file")
   })
+})
+
+test("only matching outside scores are compared against our own result", async () => {
+  const { readScore, comparison, comparisonText } = await import("../src/board/score")
+  const rows = [
+    { score: 152423, name: "instructions", goal: "min" },
+    { score: 119490, origin: "reference", source: "leaderboard", name: "instructions" },
+    { score: 124219, origin: "outside", name: "instructions" },
+    { score: 42, origin: "reference", name: "time" },
+    { score: 90, origin: "reference", name: "instructions" },
+    { retracts: [5] },
+  ].map((row, i) => ({ row, n: i + 1 }))
+  const read = readScore(rows)
+  expect(read.best?.score).toBe(124219)
+  expect(comparison(read)).toMatchObject({ own: 152423, reference: { advantage: -32933, n: 2 }, outside: { advantage: -28204 } })
+  expect(comparisonText(comparison(read))).toContain("behind")
+  expect(comparison(readScore([{ n: 1, row: { score: 0, goal: "max" } }, { n: 2, row: { score: -1, origin: "reference" } }]))?.reference?.advantage).toBe(1)
 })

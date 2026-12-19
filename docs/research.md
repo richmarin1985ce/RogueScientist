@@ -55,8 +55,9 @@ The lead decides what is studied and writes no machines into a task. It is
 given no list of the machines and is told to start no compute job itself:
 work that needs machines goes to a path. The
 compute manager gives machines to work that is ready to run
-(`src/collab/manager.ts`, `src/compute/share.ts`). It is one conversation of
-the lead's agent, on that agent's model with the lowest list price.
+(`src/collab/manager.ts`, `src/compute/share.ts`). It has its own conversation.
+Choose its [agent and model](configuration.md#compute_manager) in Settings.
+Automatic prefers GPT-6 Luna through Codex, even when another agent leads.
 
 - A path starts with no machine. When it has something ready to run it says
   what: `roguescientist compute ask "what runs, how many at the same time, for
@@ -127,6 +128,9 @@ roguescientist score add --retracts 2 --note "leaked validation fold"
   apart from own work. A checked file can lead the Board. Only work made here
   can reach a stopping target. A reported number without the file uses
   `--origin reference --source "..."` and is excluded from the best score.
+  The score summary compares the best result made here with reported and
+  imported results for the same measure. In `score status --json`, a positive
+  `advantage` means the result made here is better, for either direction.
 
 Use `roguescientist goal --as SESSION` to select a lead or one of its paths.
 Use `--cwd DIR` to look for a study in that directory or a parent directory.
