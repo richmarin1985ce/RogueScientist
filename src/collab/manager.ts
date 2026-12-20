@@ -28,7 +28,7 @@
  * row, `tell` returns false and the caller says the fact to the one that leads, who allots as before (MANAGER_NONE).
  */
 import { AUTO_MANAGER } from "../config/schema"
-import { stillReached } from "../core/limits"
+import { heldUntil } from "../core/limits"
 import type { Lab } from "../core/lab"
 import type { LiveSession } from "../core/session-types"
 import { MANAGER_TITLE } from "../core/name"
@@ -124,7 +124,7 @@ export function lightest(lab: Pick<Lab, "modelsFor">, providerId: string): strin
 export function managerTarget(lab: Lab, lead: string) {
   const choice = lab.config.compute_manager
   const now = Date.now()
-  const usable = new Set(lab.pathChoices().filter(p => !stillReached(lab.limits.get(p.id), now)).map(p => p.id))
+  const usable = new Set(lab.pathChoices().filter(p => heldUntil(lab.limits.get(p.id), now) === undefined).map(p => p.id))
   const available = (p: { provider: string; model: string }) =>
     usable.has(p.provider) && lab.modelsFor(p.provider, "paths").includes(p.model)
   if (typeof choice === "object" && available(choice)) return choice

@@ -30,11 +30,13 @@ import { KEEP_OPENING, KEEP_TOGETHER, keeping, kept, savedOpen, type KeptSaved }
 import { KNOWN_OF_A_PATH } from "./drawbacks"
 import { readScoreFile } from "../board/judge"
 import { rowWriters } from "../board/provenance"
-import { stillReached } from "../core/limits"
+import { heldUntil } from "../core/limits"
 import { providerForRuntime } from "./runner"
 import { addReport, pathAskKey, pathPausedKey, pathsNow, pathTimeKey, reportsOf, rowsWords, type PathAsk, type PathPaused } from "./reports"
 import { agentMark } from "../core/marks"
-import { parseShare, pathEndedKey, pathOverKey, setShare, shareOf, shareText, shareWritten, SHARE_FORM, type PathEnded, type PathOver, type Share } from "../compute/share"
+import { ComputeService } from "../compute/service"
+import { atomically } from "../compute/state"
+import { checkGrant, shareJob, parseShare, pathEndedKey, pathOverKey, setShare, shareOf, shareText, shareWritten, SHARE_FORM, type PathEnded, type PathOver, type Share } from "../compute/share"
 import { directionsSaid, heldForDirections } from "./directions"
 import { MANAGER_TITLE, NAME } from "../core/name"
 import { ComputeManager } from "./manager"
@@ -575,7 +577,7 @@ export class Helpers {
     const now = Date.now(), out = new Map<string, { name: string; said: string; paths: string[] }>()
     const go = valid.filter(v => {
       const l = this.lab.limits.get(v.provider.id)
-      const back = l && stillReached(l, now) ? l.windows.filter(w => w.usedPercent >= 100 && w.resetsAt !== undefined && w.resetsAt > now).map(w => w.resetsAt!).sort((a, b) => a - b)[0] : undefined
+      const back = heldUntil(l, now)
       if (!l || back === undefined) return true
       const when = (ms: number) => new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
       const row = out.get(v.provider.id) ?? { name: v.provider.name, said: `it said on ${when(l.at)} that a usage limit of its is reached (${l.reached}), back ${when(back)}`, paths: [] }
@@ -687,7 +689,7 @@ export class Helpers {
   /** What is missing before the research paths of a request may start: the steps of the order, and a share of compute for each. */
   private held(lead: LiveSession, asks: HelperAsk[]): string[] {
     let missing: string[] = []
-    try { missing = this.gate?.(lead, asks) ?? [] } catch { /* a gate that cannot look holds nothing back */ }
+    try { missing = this.gate?.(lead, asks) ?? [] } catch { return ["The current goal and baseline could not be read."] }
     // Where a compute manager gives the machines (collab/manager.ts) a path may be asked for with none named. Where
     // none does (outside the Laboratory, or its manager was given up) the one that leads names each path's compute, as
     // before: started with none named, a path there was told of a compute manager that was not there (2026-12-18). A
@@ -894,7 +896,17 @@ export class Helpers {
       // A path whose share could not be kept is not started: started all the same, its jobs were checked against
       // nothing and went to whatever machine was free (an outside review, 2026-12-15). The one that leads is told.
       if (read && !("error" in read)) {
-        try { setShare(this.lab.store, session.record.id, { lead: leadId, path: ask.path!, machines: read.machines, at: Date.now(), ...(ask.from ? { from: ask.from } : {}) }) }
+        try {
+          const save = () => setShare(this.lab.store, session.record.id, { lead: leadId, path: ask.path!, machines: read.machines, at: Date.now(), ...(ask.from ? { from: ask.from } : {}) })
+          if (read.machines.some(m => m.id === "local")) {
+            const service = new ComputeService()
+            atomically(service.root, () => this.lab.store.atomic(() => {
+              checkGrant(this.lab.store, session.record.id, read.machines, service.listJobs().map(j => shareJob(j)),
+                batch.helpers.filter(h => h.status === "running").map(h => h.sessionId))
+              save()
+            }))
+          } else save()
+        }
         catch (err) {
           unkept.push(`"${ask.path}" (${((err as Error)?.message || "no reason was given").replace(/\s+/g, " ").replace(/[.\s]+$/, "")})`)
           try { this.lab.deleteSession(session.record.id) } catch { /* it stays, with nothing asked of it */ }

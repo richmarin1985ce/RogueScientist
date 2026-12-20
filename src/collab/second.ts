@@ -23,7 +23,7 @@ import { provenanceOf, rowWriters } from "../board/provenance"
 import { kept, type Kept } from "../board/keep"
 import { ENDED, goalOfBrief, targetText } from "../board/goal"
 import { NO_END, type SecondLevel } from "../board/plateau"
-import { namedATime, stillReached } from "../core/limits"
+import { heldUntil } from "../core/limits"
 import { ideasOf } from "./ideas"
 import { foundOf, foundText, pathsNow, type Found } from "./reports"
 import { lastAssistantText } from "../core/reduce"
@@ -51,7 +51,7 @@ export function chooseSecond(lab: Lab, lead: LiveSession, prefer = process.env.R
   // it starts afresh still ahead. With that one service signed in and at its limit, the look at the record was
   // asked of it all the same and could bring nothing (an outside review, 2026-12-15). A limit that names no time is
   // not held against it: it has just answered a turn.
-  const all = lab.pathChoices().filter(p => { const l = lab.limits.get(p.id); return p.id === lead.record.provider ? !(l && stillReached(l, now) && namedATime(l, now)) : !stillReached(l, now) })
+  const all = lab.pathChoices().filter(p => heldUntil(lab.limits.get(p.id), now) === undefined)
   if (!all.length) return undefined
   const wanted = prefer?.trim().toLowerCase()
   const named = wanted ? all.find(p => p.id.toLowerCase() === wanted || p.name.toLowerCase() === wanted) : undefined
@@ -242,7 +242,7 @@ export function chooseFreshAll(lab: Lab, lead: LiveSession, now = Date.now(), wa
   const all = lab.modelChoices()
   const mine = all.find(p => p.id === lead.record.provider)
   const family = mine ? familyOf(mine) : lead.record.provider
-  const free = (p: Provider) => { const l = lab.limits.get(p.id); return !l || !stillReached(l, now) }
+  const free = (p: Provider) => heldUntil(lab.limits.get(p.id), now) === undefined
   const others = all.filter(p => p.id !== lead.record.provider && familyOf(p) !== family && free(p) && lab.mayThink(p.id))
   const named = FRESH_FAMILIES.map(f => others.find(p => familyOf(p) === f)).filter((p): p is Provider => !!p)
   // every other agent that may think: one kept for thinking whatever its family, and one that is also given paths

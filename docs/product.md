@@ -12,11 +12,12 @@ Last brought up to date on 2026-12-17.
 Rogue Scientist is a multi-LLM, multi-compute AI research lab in a terminal. A
 person opens a project, chooses a model, and says what they want in one
 sentence. That model leads. It writes down what is to be reached and how it is
-measured, measures a baseline, inspects the connected compute, and brings in
+measured, measures a baseline, and brings in
 other models as sub agents on independent research paths. Each path explores
 on its own, runs experiments on its allotted compute, and records attempts in
 the shared score ledger. The lead reads what paths discovered apart, verifies
-results, combines findings, reallocates compute, and launches new paths. The
+results, combines findings, and launches new paths. A compute manager
+allocates machines to the paths. The
 person watches all of it in one window: the lead conversation on the left,
 compute, sub agents, and spend in the middle, and the Board and Ideas on the
 right, plus dedicated Analytics and Prior work views.
@@ -73,11 +74,13 @@ plus top-bar tabs for **Analytics** and **Prior work**:
 
 ### The order of research
 
-Before the lead may start research paths, three structural preconditions hold:
+Before the lead starts research paths, Rogue Scientist checks for
 
-1. A **brief** on the Board (objective, problem, measure, baseline).
-2. A measured **baseline** row in `roguescientist-score.jsonl`.
-3. A look at the connected **compute**.
+1. An active **goal**.
+2. A **brief** on the Board describing the problem and how to measure it.
+3. For scored work, a measured **baseline** in `roguescientist-score.jsonl`
+   with the noise of the same measure. The lead can run this baseline locally
+   before the paths start.
 
 Requests before those are refused with the missing step named. Beyond that
 order, literature surveys (`roguescientist survey`) and outside views
@@ -88,7 +91,9 @@ order, literature surveys (`roguescientist survey`) and outside views
 - A path is a sub agent on a model the lead chose, with a short name and a
   task. It holds no machine until it has work ready to run; then it asks the
   compute manager, another agent, which gives machines for that piece of work.
-  No more of its jobs run on this computer at once than the cores it was given.
+  The manager cannot grant more local cores than remain in this home. A
+  numbered grant also limits the path's concurrent local jobs. Programs can
+  use multiple threads.
 - Paths run in parallel, stay free to choose their own approach, announce each
   idea (`roguescientist ideas "..."`) while seeing what other paths are trying,
   and run multi-variant experiments together (`roguescientist compute batch`)
@@ -108,6 +113,8 @@ order, literature surveys (`roguescientist survey`) and outside views
   for a plateau check (which can also consult other models kept for thinking).
 - `/goal TEXT` keeps the lead working until reached (with no time cap unless
   the person sets one). Ending a goal stops its sub agents and their jobs.
+  After a manual stop, `/goal resume` retains the deadline and remaining
+  turns. A fresh goal can start new work.
 
 ### Compute and verification
 

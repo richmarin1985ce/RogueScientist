@@ -77,11 +77,11 @@ describe("the compute manager's flow, as a live run goes", () => {
     expect(toManager[0]!.lead).toBe(lead)
     expect(toManager[0]!.text).toStartWith('Path "hub-swap" asks you for compute: 8 processes at once on this Mac, about 2 minutes. It has: none.\nHow the paths stand now:\nhub-swap (at work): has none; runs now no job')
     // the manager answers with the command, and the path's waiting command prints it
-    const given = await compute(manager, "allot", "hub-swap", "local:8", "--minutes", "3", "--say", "the 7 other cores stay free")
+    const given = await compute(manager, "allot", "hub-swap", `local:${Math.min(CORES, 8)}`, "--minutes", "3", "--say", "the 7 other cores stay free")
     expect(given.exit).toBe(0)
     const answer = await asking
     expect(answer.exit).toBe(0)
-    expect(answer.out).toMatch(/^You were given: this computer \(8 cores\), until \d\d:\d\d\./)
+    expect(answer.out).toMatch(new RegExp(String.raw`^You were given: this computer \(${Math.min(CORES, 8)} cores\), until \d\d:\d\d\.`))
     expect(answer.out).toContain("The compute manager says: the 7 other cores stay free")
     // told once: the answered ask is not said to the manager again
     await Bun.sleep(3200)
@@ -132,10 +132,10 @@ describe("the compute manager's flow, as a live run goes", () => {
     const hub = path("hub-swap")
     const asking = compute(hub, "ask", "6 runs at once, about 3 minutes", "--seconds", "20")
     await until(() => toManager.length === 1, 10_000)
-    expect((await compute(manager, "allot", "hub-swap", "local:6", "--minutes", "3")).exit).toBe(0)
-    expect((await asking).out).toMatch(/^You were given: this computer \(6 cores\)/)
+    expect((await compute(manager, "allot", "hub-swap", `local:${Math.min(CORES, 6)}`, "--minutes", "3")).exit).toBe(0)
+    expect((await asking).out).toMatch(new RegExp(String.raw`^You were given: this computer \(${Math.min(CORES, 6)} cores\)`))
     // the live run: the manager ran the same answer twice, four seconds apart, and the path was told it as a change
-    expect((await compute(manager, "allot", "hub-swap", "local:6", "--minutes", "3")).exit).toBe(0)
+    expect((await compute(manager, "allot", "hub-swap", `local:${Math.min(CORES, 6)}`, "--minutes", "3")).exit).toBe(0)
     await Bun.sleep(3200)
     expect(toldTo(hub)).toEqual([])
     // a change the path did not ask for: said to it at once, from the manager, and once
@@ -168,17 +168,17 @@ describe("the compute manager's flow, as a live run goes", () => {
   test("every agent can read how compute stands: the manager, each path, and the lead when it chooses to", async () => {
     // "everything needs to know what is going on, at least have the ability to access it" (the person, 2026-12-18)
     const hub = path("hub-swap"), anneal = path("anneal")
-    expect((await compute(manager, "allot", "hub-swap", "local:8", "--minutes", "10", "--say", "8 now")).exit).toBe(0)
+    expect((await compute(manager, "allot", "hub-swap", `local:${Math.min(CORES, 8)}`, "--minutes", "10", "--say", "8 now")).exit).toBe(0)
     for (const who of [manager, anneal, lead]) {
       const read = await compute(who, "shares")
       expect(read.exit).toBe(0)
-      expect(read.out).toMatch(/hub-swap \(at work\): has local:8 until \d\d:\d\d; runs now no job/)
+      expect(read.out).toMatch(new RegExp(String.raw`hub-swap \(at work\): has local:${Math.min(CORES, 8)} until \d\d:\d\d; runs now no job`))
       expect(read.out).toContain("anneal (at work): has none; runs now no job")
     }
     // a path reads its own, and what the manager said with it
     const mine = await compute(hub, "mine")
     expect(mine.exit).toBe(0)
-    expect(mine.out).toContain("this computer (8 cores)")
+    expect(mine.out).toContain(`this computer (${Math.min(CORES, 8)} cores)`)
     // reading is no ask: nothing was said to the manager or to any agent
     await Bun.sleep(1800)
     expect(toManager).toEqual([]); expect(toAgent).toEqual([])
@@ -203,7 +203,7 @@ describe("the compute manager's flow, as a live run goes", () => {
     expect(early.err).toContain('This path ("hub-swap") holds no machine yet.')
     const asking = compute(hub, "ask", "4 runs on this Mac, about 5 minutes", "--seconds", "20")
     await until(() => toManager.length === 1, 10_000)
-    await compute(manager, "allot", "hub-swap", "local:4", "--minutes", "5")
+    await compute(manager, "allot", "hub-swap", `local:${Math.min(CORES, 4)}`, "--minutes", "5")
     expect((await asking).exit).toBe(0)
     // inside what it was given a job starts, outside it nothing does
     const inside = await compute(hub, "submit", "--json", "--", process.execPath, "-e", "console.log(1)")
@@ -220,13 +220,20 @@ describe("the compute manager's flow, as a live run goes", () => {
     expect(toldTo(lead)).toEqual([])
   }, 40_000)
 
-  test("more cores given than this computer has is said as a fact with the answer and with the next ask, and nothing refuses it", async () => {
+  test("an excessive grant is refused atomically, and a legacy excess remains visible to the manager", async () => {
     // the first run with a manager gave an ask 6 cores when 13 of the 15 were held, with no look at what stood given
     const a = path("anneal"), b = path("bands"), c = path("cedar")
     expect((await compute(manager, "allot", "anneal", `local:${CORES - 2}`, "--minutes", "30")).exit).toBe(0)
+    expect((await compute(manager, "allot", "bands", "local:1", "--minutes", "30")).exit).toBe(0)
+    const old = shareOf(core.store, b)!.share
     const over = await compute(manager, "allot", "bands", "local:5", "--minutes", "30")
-    expect(over.exit).toBe(0)
-    expect(over.out).toContain(`This computer has ${CORES} cores: ${CORES + 3} are given to the 3 paths at work, 3 more than it has.`)
+    expect(over.exit).not.toBe(0)
+    expect(over.err).toContain(`Only 2 of ${CORES} local cores are available`)
+    expect(shareOf(core.store, b)!.share).toEqual(old)
+    // Old homes can contain grants made before admission was enforced.
+    setShare(core.store, b, { ...old, machines: [{ id: "local", cores: 5 }] })
+    const legacy = await compute(manager, "shares")
+    expect(legacy.out).toContain(`This computer has ${CORES} cores: ${CORES + 3} are given to the 3 paths at work, 3 more than it has.`)
     changeAsks(core.store, lead, () => [{ id: "c1", from: c, path: "cedar", text: "2 runs, about 10 minutes", at: Date.now() }])
     await until(() => toManager.length === 1, 10_000)
     expect(toManager[0]!.text).toContain(`This computer has ${CORES} cores: ${CORES + 3} are given to the 3 paths at work, 3 more than it has.`)
@@ -246,8 +253,11 @@ describe("the compute manager's flow, as a live run goes", () => {
     expect(toManager[0]!.text).toContain(`This computer has ${CORES} cores: 0 are given to the 2 paths at work, ${CORES} are given to none.`)
     expect(toManager[0]!.text).toContain("Ended, and running nothing: old-search.")
     expect(toManager[0]!.text).toContain("Given to no path at work: ")
-    const given = await compute(manager, "allot", "bands", "local:10", "--minutes", "15")
-    expect(given.out).toContain(`This computer has ${CORES} cores: 10 are given to the 2 paths at work, ${CORES - 10} are given to none.`)
+    const count = Math.min(10, CORES)
+    const given = await compute(manager, "allot", "bands", `local:${count}`, "--minutes", "15")
+    expect(given.exit).toBe(0)
+    const room = CORES === count ? "" : `, ${CORES - count} ${CORES - count === 1 ? "is" : "are"} given to none`
+    expect(given.out).toContain(`This computer has ${CORES} cores: ${count} are given to the 2 paths at work${room}.`)
   }, 40_000)
 
   test("asks of several paths that come together are one turn of the manager, each path's newest, and each is answered by its own allot", async () => {
@@ -261,10 +271,11 @@ describe("the compute manager's flow, as a live run goes", () => {
     expect(all).toContain('Path "anneal" asks you for compute: 6 runs at once, about 10 minutes.')
     expect(all).toContain('Path "bands" asks you for compute: 2 runs at once, about 30 minutes.')
     expect(toManager.flatMap(t => t.asks ?? []).sort()).toEqual(asksOf(core.store, lead).map(x => x.id).sort())
-    await compute(manager, "allot", "anneal", "local:6", "--minutes", "10")
+    const first = Math.min(CORES - 2, 6)
+    await compute(manager, "allot", "anneal", `local:${first}`, "--minutes", "10")
     await compute(manager, "allot", "bands", "local:2", "--minutes", "30")
     const [ra, rb] = await Promise.all(asking)
-    expect(ra!.out).toMatch(/^You were given: this computer \(6 cores\), until/)
+    expect(ra!.out).toStartWith(`You were given: this computer (${first} ${first === 1 ? "core" : "cores"}), until`)
     expect(rb!.out).toMatch(/^You were given: this computer \(2 cores\), until/)
     expect(asksOf(core.store, lead).every(x => x.answeredAt && x.answeredAt >= at)).toBe(true)
     // the answers were each path's own: no news to either
@@ -323,9 +334,9 @@ describe("the compute manager's flow, as a live run goes", () => {
     const asking = compute(hub, "ask", "8 runs at once, about 3 minutes", "--seconds", "20")
     await until(() => toManager.length === 1, 10_000)
     expect(decidedNow(core.lab, cwd)?.decisions).toEqual([{ path: "hub-swap", sessionId: hub, waits: true }])
-    await compute(manager, "allot", "hub-swap", "local:8", "--minutes", "3")
+    await compute(manager, "allot", "hub-swap", `local:${Math.min(CORES, 8)}`, "--minutes", "3")
     await asking
-    expect(decidedNow(core.lab, cwd)?.decisions).toEqual([{ path: "hub-swap", sessionId: hub, machines: "local:8" }])
+    expect(decidedNow(core.lab, cwd)?.decisions).toEqual([{ path: "hub-swap", sessionId: hub, machines: `local:${Math.min(CORES, 8)}` }])
     // a path that ended is no row there
     status(hub, "idle")
     expect(decidedNow(core.lab, cwd)?.decisions).toEqual([])
@@ -350,3 +361,48 @@ describe("the compute manager's flow, as a live run goes", () => {
     expect((await asking).exit).toBe(0)
   }, 40_000)
 })
+
+test("concurrent grants across projects cannot reserve the last core twice", async () => {
+  const left = path("left")
+  const other = core.lab.createSession({ target: { provider: "sim" }, cwd: tempDir("rs-second-project-"), space: "laboratory" })
+  const right = conversation("second path", "working", other.record.id)
+  setShare(core.store, right, { lead: other.record.id, path: "right", machines: [], at: Date.now() })
+  const results = await Promise.all([
+    compute(manager, "allot", "left", "local:" + CORES, "--minutes", "10"),
+    compute(other.record.id, "allot", "right", "local:" + CORES, "--minutes", "10"),
+  ])
+  expect(results.filter(r => r.exit === 0)).toHaveLength(1)
+  expect(results.find(r => r.exit !== 0)?.err).toContain("available")
+  const held = [left, right].map(id => shareOf(core.store, id)!.share.machines[0]?.cores ?? 0)
+  const refused = held[0] === 0 ? manager : other.record.id
+  expect(held.sort((a, b) => a - b)).toEqual([0, CORES])
+  expect((await compute(refused, "shares")).out).toContain("held by other work")
+  const shares = await compute(refused, "shares", "--json")
+  expect(JSON.parse(shares.out)).toMatchObject({ localCores: 0, localReserved: CORES })
+}, 20000)
+
+test("unaffiliated local submissions also respect reserved cores", async () => {
+  path("full")
+  expect((await compute(manager, "allot", "full", "local:" + CORES, "--minutes", "10")).exit).toBe(0)
+  const result = Bun.spawnSync([join(import.meta.dir, "..", "bin", "roguescientist"), "compute", "submit", "--runtime", "local", "--", process.execPath, "-e", "console.log(1)"], { cwd, env: { ...process.env, ROGUESCIENTIST_HOME: home, ROGUESCIENTIST_SESSION_ID: undefined } })
+  expect(result.exitCode).not.toBe(0)
+  expect(result.stderr.toString()).toContain("No local core")
+}, 15000)
+
+test("only a local baseline belongs to the lead before paths, and experiments belong to paths", async () => {
+  setManager(core.store, lead, undefined)
+  const brief = { type: "brief", problem: "Score this example", measure: "quality", goal: { objective: "Raise quality" } }
+  const text = ["```roguescientist", JSON.stringify(brief), "```"].join("\n")
+  core.store.saveItems(lead, [{ seq: 1, item: { kind: "assistant", id: "brief", text, streaming: false, ts: Date.now() } }])
+  const submit = (name: string) => compute(lead, "submit", "--json", "--name", name, "--runtime", "local", "--", process.execPath, "-e", "console.log(42)")
+  const wrong = await submit("solver")
+  expect(wrong.exit).not.toBe(0)
+  expect(wrong.err).toContain("baseline")
+  const baseline = await submit("baseline")
+  expect(baseline.exit).toBe(0)
+  expect(JSON.parse(baseline.out)).toMatchObject({ provider: "local", name: "baseline", sessionId: lead })
+  expect(JSON.parse(baseline.out).build.code).toMatch(/^[a-f0-9]{16}$/)
+  path("new-work")
+  expect((await submit("baseline")).exit).not.toBe(0)
+  expect((await submit("solver")).exit).not.toBe(0)
+}, 15000)

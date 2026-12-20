@@ -50,7 +50,8 @@ flowchart LR
 ```
 
 The lead plans and keeps score. Each sub agent explores a research path of
-its own for an hour, on the share of compute the lead gives it. Every attempt
+its own for up to an hour. A compute manager allocates machines when a path
+has work ready to run. Every attempt
 lands on the Board with its evidence, the Analytics page maps the exploration
 space across approaches and models, and the lead builds on what works.
 
@@ -72,7 +73,19 @@ curl -fsSL https://venkat-rj.github.io/RogueScientist/install.sh | bash
 The script installs [Bun](https://bun.sh) if it is missing, puts a copy in
 `~/.local/share/roguescientist`, links `roguescientist` into `~/.local/bin`
 and adds that folder to your `PATH`. Open a new terminal and run
-`roguescientist`. Run the script again to update.
+`roguescientist`. The published installer selects the revision that passed
+the macOS checks on main. Run the script again to update. It prints the
+previous revision when it changes builds. To reinstall that revision, replace
+`FULL_COMMIT_ID` with its 40-character ID.
+
+```bash
+curl -fsSL https://venkat-rj.github.io/RogueScientist/install.sh | ROGUESCIENTIST_REVISION=FULL_COMMIT_ID bash
+```
+
+`roguescientist --version` reports the package version. Use
+`roguescientist status --json` for the code fingerprint and Git revision
+when available. A checkout with local edits can share a revision with clean
+code. New jobs record the build that admitted them.
 
 By hand, with Bun installed:
 
@@ -86,7 +99,28 @@ ln -s "$PWD/bin/roguescientist" ~/.local/bin/roguescientist
 
 Make sure `~/.local/bin` is on your `PATH`.
 
+## Try a checked example offline
+
+```bash
+bun ~/.local/share/roguescientist/examples/research/first-run.ts
+```
+
+From a checkout, run `bun examples/research/first-run.ts`. It uses a temporary
+project and home. Three local jobs split four tasks between two workers. A
+separate checker reads each schedule, counts all four tasks and recomputes
+the finish time. The baseline takes 9 time units. The two alternatives take
+8 and 6. These are schedule scores. The proposals are fixed and no model or
+cloud service runs. Repeat the command to replay it in a fresh project.
+
 ## Start a run
+
+This is a macOS developer preview. Start in a project you can restore.
+Run `roguescientist status` before sending the first message. The default,
+`allow-all`, lets agents edit files, run commands and run configured judges
+without confirmation. For a supervised run, choose `ask` in Settings.
+Providers used for paths and reviews can receive project context. Remote
+jobs send staged inputs and may use credit. Check
+[roles and permissions](docs/configuration.md#permission-modes) first.
 
 ```bash
 cd ~/path/to/your/project
@@ -103,7 +137,12 @@ roguescientist
 
 The lead writes a brief and measures a baseline, then starts the research
 paths, and asks for a survey of prior work when it needs one. The Board fills
-with scored attempts as they come in.
+with scored attempts as they come in. Use `/goal clear` to end the goal and
+`/goal resume` to return to its remaining time and turns. Check
+`roguescientist compute jobs` for work still running.
+
+At 80 × 24 the conversation fills the terminal. At 120 × 36 the Board fits
+beside it. At 160 × 48 all three columns in the recording fit.
 
 **Keys:** `Ctrl+G` menu · `Ctrl+P` commands · `F2` conversations ·
 `F4` Inbox · `F1` help

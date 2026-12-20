@@ -8,9 +8,10 @@ sentence to verified results and submissions. For principles, see
 
 1. Open a project, pick a lead model (`F3`), switch to Laboratory mode
    (`Ctrl+G` `o`), and state your objective and metric in one sentence.
-2. **Structural order:** The lead writes a **brief** on the Board, measures a
-   **baseline** in `roguescientist-score.jsonl`.
-3. **Parallel research paths:** Once those two records exist, the lead
+2. The lead records the goal and brief on the Board. For scored work it
+   measures a baseline and records the score and noise in
+   `roguescientist-score.jsonl`.
+3. With a goal active and those records in place, the lead
    launches independent sub agents across models (`delegate_paths`
    or `<roguescientist-delegate ... path="NAME">`). A **compute manager**,
    an agent of its own, starts with the first path and gives each path its
@@ -49,12 +50,17 @@ for optional tables, plots, images, layouts and other panel examples.
 Choose paths for independent questions or perspectives. A single path can
 run several jobs in parallel with `roguescientist compute batch`. Agents with
 `wait_for_job` can wait for multiple job IDs in one call. Other agents can use
-`roguescientist compute wait ID [ID ...]`.
+`roguescientist compute wait ID [ID ...]`. Inside `run_command`, compute
+waits leave five seconds for returning status before the shell deadline.
+A batch can return job IDs while work continues. The job deadlines stay
+the same.
 
-The lead decides what is studied and writes no machines into a task. It is
-given no list of the machines and is told to start no compute job itself:
-work that needs machines goes to a path. The
-compute manager gives machines to work that is ready to run
+The lead decides what to study. Before paths start it can measure the
+baseline in a local job after writing its brief. The command is
+`roguescientist compute submit --runtime local --name baseline -- COMMAND`.
+Once paths start, experiment jobs belong to the paths. The lead leaves
+machine selection out of their tasks. The compute manager gives machines
+to work that is ready to run
 (`src/collab/manager.ts`, `src/compute/share.ts`). It has its own conversation.
 Choose its [agent and model](configuration.md#compute_manager) in Settings.
 Automatic prefers GPT-6 Luna through Codex, even when another agent leads.
@@ -64,8 +70,13 @@ Automatic prefers GPT-6 Luna through Codex, even when another agent leads.
   about how long"`. The command waits for the answer, which takes seconds.
 - The manager answers with `roguescientist compute allot PATH MACHINES
   --minutes N`: machines for that piece of work and its length. When the time
-  is over the machines are free again by themselves; a job that runs then
-  goes on to its end, and the next piece of work is asked for.
+  expires, existing jobs can finish and the path asks again for new work.
+- Local grants share one capacity limit across projects in the same Rogue
+  Scientist home. A request that exceeds it leaves the old grant in place.
+  A numbered grant reserves that many cores. Plain `local` reserves one and
+  can use spare job slots. Each running job occupies at least one slot,
+  even after its grant expires. This counts scheduled jobs. It cannot limit
+  threads inside a program or reserve cores against unrelated applications.
 - Its first turn holds the list of every machine: what each has, costs and
   suits, and for Kaggle that each job has a machine of 4 processor cores and
   at most 5 run on processors at once. A path given Kaggle is told the same
@@ -99,9 +110,15 @@ Automatic prefers GPT-6 Luna through Codex, even when another agent leads.
   machines.
 - Within what it holds, the path chooses which machine each job targets
   (`--runtime`). Jobs outside it are refused.
-- Not limited by this: programs a path starts in its own shell. They are
-  measured and shown, and a path given machines is told to run its work as
-  jobs.
+- When process measurements are available, the scheduler accounts for
+  recent shell CPU use before granting cores or starting local jobs. It
+  groups the path and its sub agents, rounds their combined use to the
+  nearest core (at least one for detected activity), and drops samples
+  after ten seconds. A shell process can still start between samples.
+  Only managed jobs have job IDs, logs and stop controls.
+- When agents share a project, directory changes observed during overlapping
+  turns appear in the activity log with the writer marked unknown. Explicit
+  edits still appear under the agent that made them.
 - The manager ends with the goal. Where it cannot be started, or its turn
   fails twice, the lead is told and allots shares itself. Outside the
   Laboratory there is no manager and the lead allots.
@@ -118,9 +135,22 @@ roguescientist score add --score 0.851 --path lgb-v1 --note "target encoding"
 roguescientist score add --retracts 2 --note "leaked validation fold"
 ```
 
+Use the brief's `scoreName` as the ledger's exact `--name`. Keep
+`measure` for the full description. Give a different split, evaluator or
+set of rules a distinct name. Names are supplied by the lead. Two datasets
+with the same name cannot be distinguished by that name alone.
+
 - **Noise:** For sample-based metrics, `noise` is the threshold below which two
   scores cannot be reliably told apart (`0` only for exact, non-sampled
-  measures). Gains inside the noise are not counted as real gains.
+  measures). Gains inside the noise are not counted as real gains. An
+  explicit numeric target still uses the threshold the person set.
+- **Eligibility.** Record a rule violation with `--breaks "reason"`. An
+  exploratory result can lead the Board while a lower eligible result
+  reaches the goal. A job named as evidence must have completed in the
+  same project. An attached verification receipt must still match the
+  artifact and the exact score. If the checker reports a total, accepted
+  cases and fallbacks must account for it. Without a judge or verification
+  receipt, a row is a reported measurement. The software cannot infer unreported violations.
 - **Retractions:** Never edit or delete earlier rows. Append `--retracts N` to
   exclude row `N` from the best score while keeping the record honest.
 - **Outside results:** External baselines or public files held in the project
@@ -131,6 +161,11 @@ roguescientist score add --retracts 2 --note "leaked validation fold"
   The score summary compares the best result made here with reported and
   imported results for the same measure. In `score status --json`, a positive
   `advantage` means the result made here is better, for either direction.
+
+The reader accepts score files up to 256 MiB. If it cannot read a file,
+`score status --json` returns a nonzero exit code and `readable: false`.
+A successful append still reports its row number. Keep a copy of the full
+ledger before starting a fresh project for further work.
 
 Use `roguescientist goal --as SESSION` to select a lead or one of its paths.
 Use `--cwd DIR` to look for a study in that directory or a parent directory.
@@ -171,7 +206,17 @@ person specifies one (duration or clock time). A goal ends when:
   turns).
 
 Whenever a goal ends, Rogue Scientist stops its active sub agents and their
-running jobs (the lead's own jobs continue).
+running jobs (the lead's own jobs continue). After a manual stop, an old
+brief cannot launch more paths. Use `/goal resume` to resume with the original
+deadline and remaining turns. Time away still counts against the deadline.
+Use `/goal TEXT` to set a fresh goal. This keeps the research history.
+
+A judge verdict is tied to its row, command, files named in arguments and
+local evaluator. The reader also detects simple file names in small text
+scripts. List indirect or dynamically selected inputs, one project-relative
+file per line, in `roguescientist-judge-inputs.txt`. A change to the list or
+to a tracked file requires a fresh check. Runtime packages, external services
+and undeclared dynamic inputs can still change independently.
 
 ## The web, and the record of prior work
 
@@ -192,16 +237,19 @@ prior-work record and delivered when complete.
 
 For competition and release workflows (`roguescientist research`), scored
 compute jobs can carry a `--decision` JSON file recording why the model and
-configuration were chosen (`session`, `helpers`, `modelReason`,
-`selectionReason`), paired with independent verification:
+machine were chosen. It contains `session`, `helpers`, `modelReason`,
+`machineReason`, `baseline` (the completed job ID) and `direction` (`min`
+or `max`). Attach an independent check with
 
 ```sh
 roguescientist research verify SUBJECT_JOB_ID VERIFIER_JOB_ID
 ```
 
-The verifier job must emit a `verified_local` metric naming the subject job and
-matching the staged artifact bytes (and `subjectFile` when multiple files are
-staged). `roguescientist research experiments` compares verified trials, and
+The verifier must emit exactly one final `verified_local` metric per
+subject job. Use another kind of metric for progress. Include `subjectJob`,
+the score and, for countable work, coverage. The input must match the
+staged artifact bytes. When you supply `subjectFile`, its name must match
+the checked artifact. Include it whenever distinct files are staged. `roguescientist research experiments` compares verified trials, and
 `roguescientist research evidence JOB_ID` inspects the full provenance chain.
 
 ## Jobs on Kaggle, Colab and Hugging Face

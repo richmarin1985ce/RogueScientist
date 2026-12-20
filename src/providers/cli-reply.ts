@@ -36,8 +36,16 @@ const argsOf = (value: unknown, tool?: Tools[number]): Record<string, unknown> |
   // Decode before displaying the permission request. Never extract commands from prose.
   const fields = tool?.parameters?.properties
   if (fields && typeof fields === "object" && !Object.hasOwn(fields, "arguments") &&
-      v && typeof v === "object" && Object.keys(v).length === 1 && "arguments" in v && typeof v.arguments === "string") {
+      v && typeof v === "object" && !Array.isArray(v) && Object.hasOwn(v, "arguments") && "arguments" in v) {
+    // Claude also repeats the whole call inside its own arguments. Never let
+    // the inner name select a different tool or hide a sibling argument.
+    if (!Object.hasOwn(fields, "tool") && "tool" in v) {
+      if (v.tool !== tool?.name || Object.keys(v).length !== 2) return undefined
+    } else if (Object.keys(v).length !== 1) return v as Record<string, unknown>
+    if (typeof v.arguments !== "string") return undefined
     try { v = JSON.parse(v.arguments) } catch { return undefined }
+    if (!v || typeof v !== "object" || Object.hasOwn(v, "arguments") ||
+        Object.keys(v).some(k => !Object.hasOwn(fields, k))) return undefined
   }
   return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined
 }

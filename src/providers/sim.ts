@@ -129,7 +129,7 @@ class SimSession implements AgentSession {
       return
     }
     if (/^delegate\b/.test(p)) {
-      const asks = [...prompt.matchAll(/@([\w:.-]+)(?:#([\w-]+)(!none)?(?:~(\d+))?)?\s+"([^"]+)"/g)].map(m => `<roguescientist-delegate agent="${m[1]}"${m[2] ? ` path="${m[2]}"${m[3] ? "" : ' compute="local:4 kaggle"'}${m[4] ? ` minutes="${m[4]}"` : ""}` : ""}>${m[5]}</roguescientist-delegate>`).join("\n") || '<roguescientist-delegate agent="codex">Review the change and report problems.</roguescientist-delegate>'
+      const asks = [...prompt.matchAll(/@([\w:.-]+)(?:#([\w-]+)(!none)?(?:~(\d+))?)?\s+"([^"]+)"/g)].map(m => `<roguescientist-delegate agent="${m[1]}"${m[2] ? ` path="${m[2]}"${m[3] ? "" : ' compute="local:1 kaggle"'}${m[4] ? ` minutes="${m[4]}"` : ""}` : ""}>${m[5]}</roguescientist-delegate>`).join("\n") || '<roguescientist-delegate agent="codex">Review the change and report problems.</roguescientist-delegate>'
       this.again = /^delegate forever\b/.test(p) ? asks : undefined
       await this.stream(id("a"), `I will keep the main part and ask for help with the rest.\n\n${asks}`, emit)
       return

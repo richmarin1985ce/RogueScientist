@@ -16,7 +16,12 @@ import type { Item } from "../core/types"
  * words said; otherwise the score file's own direction does. `percent`: the person wrote it as a percent ("above
  * 90%"), which is 0.90 of a score that is kept as a part of one (reached).
  */
-export interface Target { value: number; way?: "min" | "max"; strict?: boolean; percent?: boolean }
+export interface Target {
+  value: number; way?: "min" | "max"; strict?: boolean; percent?: boolean
+  /** Bind a stop to a named measurement, or to new evidence while the name is unknown. */
+  scoreName?: string
+  afterRow?: number
+}
 export interface Goal { objective: string; target?: Target; /** The best result known of others: it ends nothing. */ known?: number; /** For how long, when a time was named: otherwise it is open until it is reached or ended. */ minutes?: number; /** Until what time of day, when the person named one ("15:09"), and whether of the next day. */ until?: string; tomorrow?: boolean; turns: number; /** The person said for how long. */ timed: boolean }
 /**
  * When a clock time the person named comes: the first such time after `from`, when they wrote it, or the one of

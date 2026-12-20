@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto"
 import { constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, cpSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, relative } from "node:path"
+import { basename, join, relative } from "node:path"
 
 /** The checkout this code runs from. */
 export const CHECKOUT = join(import.meta.dir, "../..")
@@ -62,6 +62,25 @@ export function codeHash(root = CHECKOUT, bun: string = Bun.version): string {
   return h.digest("hex").slice(0, 16)
 }
 
+function checkoutRevision(root: string): string | undefined {
+  if (!existsSync(join(root, ".git"))) return
+  try {
+    const git = Bun.spawnSync(["git", "rev-parse", "--verify", "HEAD"], { cwd: root, stderr: "ignore" })
+    return git.success ? git.stdout.toString().trim() : undefined
+  } catch { return }
+}
+
+/** A pin is named for the source and lock files that created it, not the current checkout. */
+export function buildIdentity(version: string, root = CHECKOUT) {
+  const pinned = /^[0-9a-f]{16}$/.test(basename(root)) && existsSync(join(root, DONE))
+  const code = pinned ? basename(root) : codeHash(root)
+  let revision: string | undefined
+  if (pinned) {
+    try { revision = readFileSync(join(root, ".revision"), "utf8").trim() } catch { /* earlier snapshot */ }
+  } else revision = checkoutRevision(root)
+  return { version, code, pinned, ...(revision && /^[a-f0-9]{40}$/.test(revision) ? { revision } : {}) }
+}
+
 /** Says of the copy a window runs on that it is in use now, so that it is not a week old while the window is open. */
 export function touchPin(bin: string, now = Date.now()) {
   try { utimesSync(join(bin, "..", DONE), new Date(now), new Date(now)) } catch { /* it is kept a week from when it was last taken */ }
@@ -82,6 +101,10 @@ export function pinCode(home = process.env.ROGUESCIENTIST_HOME || join(homedir()
     // NODE_MODULES: the packages are copied too, each file a clone where the disk can make one (APFS shares its
     // blocks with the checkout's until one of them changes), and a package's own links as they are
     if (existsSync(join(root, NODE_MODULES))) cpSync(join(root, NODE_MODULES), join(making, NODE_MODULES), { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE })
+    if (existsSync(join(root, ".git"))) {
+      const revision = checkoutRevision(root)
+      if (revision) writeFileSync(join(making, ".revision"), revision + "\n")
+    }
     writeFileSync(join(making, DONE), `${root}\n`)
     // That another start put it there first is known only where the whole copy is there. A move that failed for
     // another reason was taken for that, and agents were given a folder with no program in it (an outside review,

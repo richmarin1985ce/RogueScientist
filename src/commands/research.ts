@@ -335,6 +335,9 @@ export async function ideasNow(words: string, as: string | undefined, json: bool
         const under = (id: string | undefined) => { for (let x = id, n = 0; x && n < 8; x = kin.get(x) ?? undefined, n++) if (x === me) return true; return false }
         const last = new ComputeService().listJobs().filter(j => under(j.sessionId)).reduce<number | undefined>((most, j) => (most === undefined || j.createdAt > most ? j.createdAt : most), undefined)
         unrun = saidNotRun(all, me, last, now)
+        if (unrun && rows.some(r => under(r.id) && (store.events({ sessionId: r.id, type: "compute.direct", limit: 1 })[0]?.ts ?? 0) > (last ?? 0))) {
+          unrun += " CPU activity was also measured outside managed jobs."
+        }
       } catch { /* noted without it */ }
       if (json) out(JSON.stringify({ noted: { path, text }, close, rows: closeRows, ...(unrun ? { unrun } : {}), others: all.filter(i => i.from !== me) }, null, 2) + "\n")
       else { say(`Noted${path ? ` for path "${path}"` : ""}: ${text}`); if (unrun) say(unrun); if (close.length) { say("Close to yours, already said or in the score file:"); for (const l of close) say("  " + l)}  if (others.length) { say("The others are on:"); for (const l of others) say("  " + l)}  else say("No other path has said an idea yet.")} 

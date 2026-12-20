@@ -2,8 +2,9 @@
  * `roguescientist score` command: atomic, locked, schema-validated appends to roguescientist-score.jsonl
  * and quick factual reading of the current score ledger.
  */
-import { readScoreFile } from "../board/judge"
-import { bestSteps, comparison, comparisonText, rowLabels } from "../board/score"
+import { FEED_LIMITS } from "../board/feed"
+import { readScoreFile, scoreLines } from "../board/judge"
+import { bestSteps, breaksOf, comparison, comparisonText, rowLabels } from "../board/score"
 import { appendScoreRow, type ScoreRowInput } from "../board/score-write"
 import { shareOf } from "../compute/share"
 import { precise, preciseAll } from "../core/format"
@@ -12,6 +13,8 @@ import { Store } from "../store/db"
 import { directory, type Flags } from "./args"
 import { Stop } from "./errors"
 import { out, say } from "./output"
+
+const unavailable = `The score file is unreadable or exceeds the ${FEED_LIMITS.score / 1024 / 1024} MiB read limit. The summary is unavailable.`
 
 function parseScoreVal(raw: string): ScoreRowInput["score"] {
   const s = raw.trim().toLowerCase()
@@ -40,6 +43,12 @@ export async function scoreCommand(rest: string[], flags: Flags, json: boolean):
     if (rest.length > 1) throw new Stop(`roguescientist score takes "add" or "status", not "${rest.join(" ")}".`, 2)
     const read = readScoreFile(cwd)
     if (!read) {
+      if (scoreLines(cwd) === undefined) {
+        const error = unavailable
+        if (json) out(JSON.stringify({ exists: true, readable: false, file: SCORE_FILE, error }) + "\n")
+        else say(error)
+        return 1
+      }
       if (json) out(JSON.stringify({ exists: false, file: SCORE_FILE }) + "\n")
       else say(`No ${SCORE_FILE} in ${cwd}.`)
       return 0
@@ -55,16 +64,16 @@ export async function scoreCommand(rest: string[], flags: Flags, json: boolean):
       tried: read.tried,
       failed: read.failed,
       unscored: read.unscored,
-      best: read.best ? { n: read.best.n, score: read.best.score, path: read.best.row.path, outside: read.best.outside } : undefined,
-      own: read.own ? { n: read.own.n, score: read.own.score, path: read.own.row.path } : undefined,
+      best: read.best ? { n: read.best.n, score: read.best.score, path: read.best.row.path, breaks: breaksOf(read.best.row), outside: read.best.outside } : undefined,
+      own: read.own ? { n: read.own.n, score: read.own.score, path: read.own.row.path, breaks: breaksOf(read.own.row) } : undefined,
     }
     if (json) { out(JSON.stringify(summary, null, 2) + "\n"); return 0 }
     const [score, own] = preciseAll([read.best?.score, read.own?.score])
     const best = read.best ? `best ${score} (row ${read.best.n}${read.best.row.path ? `, path ${read.best.row.path}` : ""}${rowLabels(read.best)})` : "no finite score yet"
     const meta = [read.name, read.goal ? `${read.goal} is better` : "", read.noise !== undefined ? `noise ${precise(read.noise)}` : ""].filter(Boolean)
-    if (read.best?.outside && !summary.comparison) meta.push(`best made here: ${own || "none yet"}`)
+    if (read.best?.outside) meta.push(`best made here: ${own || "none yet"}`)
     if (read.baseline !== undefined) meta.push(`baseline ${precise(read.baseline)}`)
-    if (summary.comparison) meta.push(comparisonText(summary.comparison, !read.best?.outside))
+    if (summary.comparison) meta.push(comparisonText(summary.comparison, true))
     say(`${SCORE_FILE}: ${read.tried} ${read.tried === 1 ? "attempt" : "attempts"}, ${best}${meta.length ? ` (${meta.join(", ")})` : ""}.`)
     return 0
   }
@@ -127,7 +136,12 @@ export async function scoreCommand(rest: string[], flags: Flags, json: boolean):
   catch (e) { throw new Stop((e as Error).message, 2) }
 
   const read = readScoreFile(cwd)
-  const steps = read ? bestSteps(read) : undefined
+  if (!read) {
+    if (json) out(JSON.stringify({ n: added.n, row: added.row, readable: false, error: unavailable }) + "\n")
+    else say(`Appended row ${added.n} to ${SCORE_FILE}. ${unavailable}`)
+    return 0
+  }
+  const steps = bestSteps(read)
   const isBest = !!steps?.real.has(added.n)
   const nearMark = steps?.near.get(added.n)
   if (json) {
@@ -137,7 +151,7 @@ export async function scoreCommand(rest: string[], flags: Flags, json: boolean):
       isBest,
       withinNoise: !!nearMark,
       best: read?.best ? { n: read.best.n, score: read.best.score, outside: read.best.outside } : undefined,
-      tried: read?.tried ?? 0,
+      tried: read.tried,
     }, null, 2) + "\n")
     return 0
   }

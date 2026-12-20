@@ -8,7 +8,7 @@ Compare candidates to a measured baseline on the same data and metric. Keep the 
 
 A separate checker must recompute the score from the exact staged candidate. If several distinct files are staged, include `subjectFile` naming the one read. An exit code alone proves nothing. On failure print the reason and exit unsuccessfully.
 
-Write a JSON line to `ROGUESCIENTIST_METRICS_FILE` in the checker. For countable tasks include coverage in that row.
+Write exactly one final `verified_local` JSON line per subject to `ROGUESCIENTIST_METRICS_FILE` in the checker. Use another metric kind for progress. For countable tasks include coverage in the final row.
 
     {"scoreKind":"verified_local","subjectJob":"<candidate job>","score":0.25,"coverage":{"accepted":7,"total":10,"fallback":3,"unit":"cases"}}
 

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { childPath } from "../compute/state"
 
@@ -14,10 +14,18 @@ export function checkedCoverage(value: unknown): Coverage | undefined {
   return { accepted, total, fallback, unit: unit.trim() }
 }
 
+/** Preserve a partial check for inspection. A stated total must be accounted
+ * for before a score can end the work. Tasks with no count omit coverage. */
+export function completeCoverage(coverage?: Coverage) {
+  if (coverage === undefined) return true
+  const counts = checkedCoverage(coverage)
+  return !!counts && counts.total > 0 && counts.accepted + (counts.fallback ?? 0) === counts.total
+}
+
 // The Board polls while a window is open. Hash an unchanged artifact once, keyed by its file identity and timestamps.
 const digests = new Map<string, { stamp: string; digest: string }>()
 export function currentDigest(path: string) {
-  const fd = openSync(path, "r")
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
   try {
     const stat = fstatSync(fd, { bigint: true })
     if (!stat.isFile()) return

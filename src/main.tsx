@@ -40,8 +40,11 @@ if (calledFrom) {
   if (!insideGhostty()) {
     try {
       // Keep the original cwd so relative arguments such as --cwd ../project resolve the same way in Ghostty.
-      await launchInGhostty(process.cwd(), args)
-      process.exit(0)
+      const status = await launchInGhostty(process.cwd(), args)
+      if (status === 0) process.exit(0)
+      // A failed window launch still leaves us in the interactive terminal checked above. Continue here
+      // with the parsed arguments so a saved conversation opens once, without relaunching Ghostty.
+      console.error(`Ghostty could not open Rogue Scientist (exit ${status}). Continuing in this terminal.`)
     } catch (error) { process.exit(report(new Stop(error instanceof Error ? error.message : String(error)))) }
   }
 }

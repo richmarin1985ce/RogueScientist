@@ -351,7 +351,7 @@ describe("helpers on request", () => {
     const told = t.reports(lead)
     // the report of the path that ended first came when it ended, while the other was at work; the round's report does not say it again
     expect(told).toHaveLength(2)
-    expect(told[0]).toMatch(/^Path "(anneal|tilt)" \(.+\) has ended, 1 other path is still at work\. It worked for [\dhms ]+ of its 60 minutes\. It wrote no row of its own in the score file\. Its compute \(local:4 kaggle\) is not in use\. Its report, as it wrote it and not checked by anyone:\n\n/)
+    expect(told[0]).toMatch(/^Path "(anneal|tilt)" \(.+\) has ended, 1 other path is still at work\. It worked for [\dhms ]+ of its 60 minutes\. It wrote no row of its own in the score file\. Its compute \(local:1 kaggle\) is not in use\. Its report, as it wrote it and not checked by anyone:\n\n/)
     // which models have no path is said to nobody of itself: read with every end of a path, it was answered with a new path
     expect(told.join(" ")).not.toMatch(/has no path now|with no path/)
     expect(told[1]).toStartWith("The agents you asked for have finished."); expect(told[1]).toContain("You were given its report when it ended.")
@@ -399,7 +399,7 @@ describe("helpers on request", () => {
     const named = t.start('delegate @codex#sweep "measure the sweep"')
     await until(() => t.children(named).length === 1, 6000)
     const namedTask = (t.lab.session(t.children(named)[0]!.id)!.items.find(i => i.kind === "user") as { text: string }).text
-    expect(namedTask).toContain('Yours for this path: this computer (4 cores), Kaggle. Run only there.')
+    expect(namedTask).toContain('Yours for this path: this computer (1 core), Kaggle. Run only there.')
     expect(namedTask).toContain("asks the one that leads this work for other or more.")
     expect(namedTask).not.toContain("compute manager")
     expect(namedTask).not.toContain("Leave machines out of a report")
@@ -412,8 +412,8 @@ describe("helpers on request", () => {
     expect(t.children(word)).toHaveLength(0)
     expect(t.reports(word)[0]).toBe('Rogue Scientist: the sub agents were not started. Missing before research paths can start: a task for "grow": it was given one word ("TASK_PLACEHOLDER"), and a path sees nothing of this conversation, so its task is all it is told.')
     const kid = t.children(lead)[0]!
-    expect(shareOf(t.lab.store, kid.id)).toMatchObject({ owner: kid.id, share: { lead: lead.record.id, path: "anneal", machines: [{ id: "local", cores: 4 }, { id: "kaggle" }] } })
-    expect(t.lab.session(kid.id)!.items.find(i => i.kind === "user")).toMatchObject({ text: expect.stringContaining("Yours for this path: this computer (4 cores), Kaggle.") })
+    expect(shareOf(t.lab.store, kid.id)).toMatchObject({ owner: kid.id, share: { lead: lead.record.id, path: "anneal", machines: [{ id: "local", cores: 1 }, { id: "kaggle" }] } })
+    expect(t.lab.session(kid.id)!.items.find(i => i.kind === "user")).toMatchObject({ text: expect.stringContaining("Yours for this path: this computer (1 core), Kaggle.") })
     // a helper that is no research path is not held by the order
     t.helpers.gate = () => ["never asked for a plain helper"]
     // a helper that is no research path is not asked, and the one that asked for it waits as before
@@ -430,7 +430,7 @@ describe("helpers on request", () => {
     t.helpers.jobsNow = () => t.children(lead).filter(c => c.title.startsWith("↳ broken")).map(c => ({ id: "job-left", sessionId: c.id, machine: "colab" }))
     // the failure of one path comes while the other is still at work, with the compute it leaves unused
     await until(() => t.reports(lead).some(r => r.startsWith('Path "broken"')), 8000)
-    expect(t.reports(lead).find(r => r.startsWith('Path "broken"'))).toMatch(/^Path "broken" \(.+\) failed: .+ A job it started still runs: job-left on colab\. Beyond that, its compute \(local:4 kaggle\) is not in use\.\n\nKept until now, since nothing in it asked for you:\n- The 2 research paths you asked for have started: [^\n]+$/)
+    expect(t.reports(lead).find(r => r.startsWith('Path "broken"'))).toMatch(/^Path "broken" \(.+\) failed: .+ A job it started still runs: job-left on colab\. Beyond that, its compute \(local:1 kaggle\) is not in use\.\n\nKept until now, since nothing in it asked for you:\n- The 2 research paths you asked for have started: [^\n]+$/)
     expect(t.helpers.active(lead.record.id)?.helpers.filter(h => h.status === "running").map(h => h.path)).toEqual(["steady"])
     // a further path, asked for while that one runs, starts beside it and is part of the same round
     await until(() => t.idle(lead), 6000)
@@ -469,7 +469,7 @@ describe("helpers on request", () => {
   test("in the Laboratory a request starts as many paths as it names, several of them with the same agent", async () => {
     const t = await setup({ permission_mode: "allow-all" })
     const lead = t.lab.createSession({ target: { provider: "claude" }, cwd: t.dir, title: "lead", space: "laboratory" })
-    void t.lab.send(lead.record.id, 'delegate ' + Array.from({ length: 7 }, (_, i) => `@${i % 2 ? "claude" : "codex"}#idea-${i + 1} "slow work on idea ${i + 1}"`).join(" "))
+    void t.lab.send(lead.record.id, 'delegate ' + Array.from({ length: 7 }, (_, i) => `@${i % 2 ? "claude" : "codex"}#idea-${i + 1}!none "slow work on idea ${i + 1}"`).join(" "))
     await until(() => t.children(lead).length === 7, 8000)
     // outside the Laboratory a request of the person's own chat starts four at most, as before
     const plain = t.start('delegate ' + Array.from({ length: 6 }, (_, i) => `@codex "slow task ${i + 1}"`).join(" "))

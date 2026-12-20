@@ -28,6 +28,7 @@ export async function launchInGhostty(cwd: string, argv: string[]) {
     "-e", join(root, "bin", "roguescientist"), ...argv,
   ], { cwd, detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
   const earlyExit = await Promise.race([child.exited, Bun.sleep(300).then(() => undefined)])
-  if (earlyExit !== undefined && earlyExit !== 0) throw new Error(`Ghostty could not open Rogue Scientist (exit ${earlyExit}).`)
   child.unref()
+  // A running Ghostty owns the window. A clean exit can mean it handed the request to an existing instance.
+  return earlyExit ?? 0
 }

@@ -6,6 +6,26 @@ The tasks come from Terminal-Bench 2.0 and are run by
 [Harbor](https://www.tbench.ai/news/harbor-index). Each task runs in its own
 Docker container; a hidden test decides pass or fail.
 
+## Comparing the lab with one agent
+
+The task pass rate below cannot establish time saved by parallel research.
+For that comparison use the same starting files, lead, evaluator, seeds,
+allowed tools and budget in each arm.
+
+| Run | Models | Machines |
+|---|---|---|
+| A | Lead alone | One local worker |
+| B | Lead and paths on the same model | Same local resources |
+| C | Lead and paths on different models | Same local resources |
+| D | Same as C | Local and connected remote machines |
+
+Rotate the order, repeat matched seeds and record failures and missed targets.
+Run both an exact task and a sampled task with a sealed final split. Keep
+outside baselines separate from gains made here. Measure wall time to the
+first independently checked improvement, including transfers, queues and
+retries. Report aggregate compute time, estimated model value and confirmed
+spend separately. No paired speedup is established until those runs exist.
+
 ## Setup (once)
 
 ```sh

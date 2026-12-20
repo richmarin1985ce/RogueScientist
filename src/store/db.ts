@@ -331,6 +331,14 @@ export class Store {
   sessions(limit = 200, offset = 0): SessionRecord[] {
     return (this.db.query("SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ? OFFSET ?").all(limit, offset) as any[]).map(rowToSession)
   }
+  /** Directory snapshots cannot identify a writer during overlapping turns,
+   * including a turn in another window that ended before this one. */
+  sharedDuring(id: string, cwd: string, since: number): boolean {
+    return !!this.db.query(`SELECT 1 FROM sessions WHERE id <> ?
+      AND (status IN ('working','waiting') OR updated_at >= ?)
+      AND (cwd = ? OR instr(cwd, ? || '/') = 1 OR instr(?, cwd || '/') = 1) LIMIT 1`)
+      .get(id, since, cwd, cwd, cwd)
+  }
   /** Sessions stored as having a turn in progress. */
   running(): SessionRecord[] {
     return (this.db.query("SELECT * FROM sessions WHERE status IN ('working', 'waiting')").all() as any[]).map(rowToSession)

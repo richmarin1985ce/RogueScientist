@@ -13,7 +13,8 @@ import { pathNews } from "../board/memory"
 import { readScoreFile } from "../board/judge"
 import { lastLocalScore } from "../compute/metrics"
 import { clockAt } from "../core/format"
-import { asksOf, beyondCores, changeAsks, localRoom, sameMachines, changedUnheard, pathEndedKey, type PathEnded, machineOf, overRefusal, parseShare, pathNamed, readsMachines, refusal, setShare, shareJob, shareOf, sharesNow, sharesNowLines, sharesOf, shareText, shareWritten, standing, SHARE_FORM, type ShareAsk } from "../compute/share"
+import { atomically } from "../compute/state"
+import { asksOf, checkGrant, beyondCores, changeAsks, localRoom, sameMachines, changedUnheard, pathEndedKey, type PathEnded, machineOf, overRefusal, parseShare, pathNamed, readsMachines, refusal, setShare, shareJob, shareOf, sharesNow, sharesNowLines, sharesOf, shareText, shareWritten, standing, SHARE_FORM, type ShareAsk } from "../compute/share"
 
 export const COMPUTE_HELP = `roguescientist compute <command> [options]
 
@@ -88,6 +89,7 @@ value, written where {KEY} stands in it; several --vary run every combination. D
 separated by ::: after the --. An experiment gives its score by appending {"score": N} as a line to the
 file named in ROGUESCIENTIST_METRICS_FILE; without one the table shows the last line it printed. --name says in
 a few words what idea these experiments try, and is how the person follows them.
+Inside run_command the wait ends early to return job IDs before the shell timeout. Jobs continue.
   roguescientist compute batch --name "band widths" --runtime local --vary width=1.2,1.4,1.6,1.8 -- python3 band.py --width {width}
   roguescientist compute batch --name "three constructions" --runtime local -- python3 a.py ::: python3 b.py ::: python3 c.py
 Stop and release return 3 while provider confirmation is pending.
@@ -195,6 +197,13 @@ function parse(command: Command, args: string[]) {
  * now no job, and has started none in the 8 min since it began" and gave 6 of them to the next path that asked.
  */
 export const AS_JOBS = "Start this work as jobs (roguescientist compute batch, or submit): a shell program can appear in CPU samples, but only managed jobs have a job record, logs and a stop command."
+
+/** Leave time for polling, the final status table and the caller's output pipe.
+ * Only the wait is shortened. Workers keep their own job deadlines. */
+export function computeWaitMs(seconds: number, deadline = Number(process.env.ROGUESCIENTIST_TOOL_DEADLINE_MS), now = Date.now()) {
+  const ms = seconds * 1000
+  return Number.isSafeInteger(deadline) && deadline > 0 ? Math.min(ms, Math.max(0, deadline - now - 5000)) : ms
+}
 
 function numberOption(value: string | undefined, name: string): number | undefined {
   if (value === undefined) return undefined
@@ -351,13 +360,16 @@ export async function runComputeCli(args: string[]): Promise<number> {
         }
         // A path's jobs on this computer are held to the cores it was given (localRoom, share.ts): what is left of
         // them is counted here, and a batch starts as many of its experiments as fit.
+        if (stands.leads && (runtimeId !== "local" || command === "batch")) {
+          throw new Error("A research path must submit this job. Only a local baseline can run before research paths start. Nothing was started.")
+        }
         let room: number | undefined
         if (stands.held && runtimeId && machineOf(runtimeId) === "local") {
           const store = new Store()
           try {
             const held = localRoom(store, stands.held, service.listJobs().map(j => shareJob(j, coresOf(j))))
             if (held) {
-              if (held.running >= held.cores) throw new Error(beyondCores(stands.held.share.path, held.cores, held.running))
+              if (held.running >= held.cores) throw new Error(beyondCores(stands.held.share.path, held.cores, held.running, held.outside))
               room = held.cores - held.running
             }
           } finally { store.close() }
@@ -375,6 +387,7 @@ export async function runComputeCli(args: string[]): Promise<number> {
           // several submits and a wait, and agents were told so; they ran one small experiment at a time all the
           // same, and a run used 140 seconds of compute in 12 minutes (2026-12-08). The wide way has to be the easy one.
           if (runtimeId === "hf") throw new InvalidCommand("A batch is not started on Hugging Face: each of its jobs is paid from the account's credit. Submit them one by one, with --flavor and --image.")
+          const seconds = numberOption(opt("seconds"), "seconds") ?? 600
           const variants = batchVariants(commandArgs, options.get("vary") ?? [], options.get("output"))
           const idea = opt("name") ?? "batch", batch = `batch-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
           const began = Date.now(), started: Array<{ label: string; job: ComputeJob }> = [], refused: Array<{ label: string; why: string }> = []
@@ -388,7 +401,7 @@ export async function runComputeCli(args: string[]): Promise<number> {
               }) })
             } catch (error) { refused.push({ label: v.label, why: error instanceof Error ? error.message : String(error) }) }
           }
-          const ms = (numberOption(opt("seconds"), "seconds") ?? 600) * 1000
+          const ms = computeWaitMs(seconds)
           const ended = await Promise.all(started.map(async s => ({ label: s.label, job: await service.wait(s.job.id, ms) })))
           let goal: "min" | "max" | undefined
           try { goal = readScoreFile(project)?.goal } catch { /* shown in the order they were given */ }
@@ -475,7 +488,7 @@ export async function runComputeCli(args: string[]): Promise<number> {
             const all = sharesNow(store, share.lead, service.listJobs().map(j => shareJob(j, coresOf(j))), (service.lastDiscovered() ?? []).filter(r => r.status === "available").map(r => r.id))
             const free = sharesNowLines(all, availableParallelism()).filter(line => /^(This computer has|Given to no path)/.test(line))
             const asks = 'roguescientist compute ask "what runs, how many at the same time, for about how long"'
-            emit({ ...share, unallotted: all.unallotted, localCores: all.localCores }, () => (share.machines.length
+            emit({ ...share, unallotted: all.unallotted, localCores: all.localCores, localReserved: all.localReserved }, () => (share.machines.length
               ? `Your compute ("${share.path}"), as it was set at ${clockOf(share.at)}: ${shareText(share.machines)}${share.until ? `, until ${clockOf(share.until)}` : ""}. Written as: ${shareWritten(share.machines)}.\n`
               : `This path ("${share.path}") holds no machine now${share.freedAt ? `: those of its last piece of work were free again at ${clockOf(share.freedAt)}` : ""}. When you have something ready to run, say what: ${asks}.\n`)
               + free.map(line => line + "\n").join("") + (free.length && share.machines.length ? `The next piece of work, or more, is asked for with: ${asks}.\n` : ""))
@@ -491,7 +504,8 @@ export async function runComputeCli(args: string[]): Promise<number> {
             const ask: ShareAsk = { id: "ask-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), from: stands.held.owner, path: share.path, text: ids.join(" ").replace(/\s+/g, " ").trim().slice(0, 600), at: Date.now() }
             changeAsks(store, share.lead, asks => [...asks, ask])
             // the answer is a changed share: waited for here, so the path goes on in the same step
-            const seconds = Math.min(600, numberOption(opt("seconds"), "seconds") ?? 120), until = Date.now() + seconds * 1000
+            const seconds = computeWaitMs(Math.min(600, numberOption(opt("seconds"), "seconds") ?? 120)) / 1000
+            const until = Date.now() + seconds * 1000
             while (Date.now() < until) {
               await Bun.sleep(1000)
               const now = shareOf(store, stands.held.owner)?.share
@@ -508,22 +522,29 @@ export async function runComputeCli(args: string[]): Promise<number> {
           if (!reads) throw new Error(stands.held ? 'Compute is allotted by the compute manager of this work. roguescientist compute ask "what runs, how many at the same time, for about how long" asks it.' : me ? "Only the conversation that leads work in the Laboratory allots compute." : unknown)
           if (command === "allot") {
             if (!stands.leads) throw new Error("Compute is allotted by the compute manager of this work. roguescientist compute ask \"what runs, how many at the same time, for about how long\" asks it.")
-            const found = pathNamed(store, stands.leads, id)
-            if (!found) throw new Error(`No path named "${id}" was started by this conversation. Its paths: ${sharesOf(store, stands.leads).map(x => x.share.path).join(", ") || "none yet"}.`)
-            const read = parseShare(ids.slice(1).join(" "))
-            if ("error" in read) throw new Error(read.error)
-            // a path that has ended runs nothing: in a live run the manager gave Kaggle for 50 minutes to a path stopped
-            // an hour and a half before, on an ask it had left open (Santa, 2026-12-18). What it holds may be taken back.
-            if (read.machines.length && found.status !== "working" && found.status !== "waiting") throw new Error(`"${found.share.path}" is not at work: it has ended, and runs nothing. A path that has work ready asks for it. Nothing was given.`)
-            const at = Date.now(), minutes = numberOption(opt("minutes"), "minutes")
-            const { until: _before, freedAt: _read, say: _said, asked: wasAsked, ...kept } = found.share
-            // a sentence, as the path reads it followed by more: without its full stop "ask again for more Run no more than that"
-            const said = opt("say")?.replace(/\s+/g, " ").trim().slice(0, 300)
-            const say = said && !/[.!?]["')]?$/.test(said) ? `${said}.` : said
-            // it answers an ask of the path, or gives the same as the answer before it again: no news for the path (shareNews)
-            const asked = asksOf(store, stands.leads).some(a => a.from === found.sessionId && !a.answeredAt && !a.closedAt) || (!!wasAsked && sameMachines(read.machines, found.share.machines))
-            setShare(store, found.sessionId, { ...kept, machines: read.machines, at, changedAt: at, ...(minutes && read.machines.length ? { until: at + Math.round(minutes * 60_000) } : {}), ...(say ? { say } : {}), asked })
-            changeAsks(store, stands.leads, asks => asks.map(a => a.from === found.sessionId && !a.answeredAt ? { ...a, answeredAt: at } : a))
+            const lead = stands.leads
+            // Coordinate with job admission. The current grant, the remaining
+            // capacity and the answer to the request change in one transaction.
+            const { found, read, minutes, at } = atomically(service.root, () => store.atomic(() => {
+              const found = pathNamed(store, lead, id)
+              if (!found) throw new Error(`No path named "${id}" was started by this conversation. Its paths: ${sharesOf(store, lead).map(x => x.share.path).join(", ") || "none yet"}.`)
+              const read = parseShare(ids.slice(1).join(" "))
+              if ("error" in read) throw new Error(read.error)
+              // a path that has ended runs nothing: in a live run the manager gave Kaggle for 50 minutes to a path stopped
+              // an hour and a half before, on an ask it had left open (Santa, 2026-12-18). What it holds may be taken back.
+              if (read.machines.length && found.status !== "working" && found.status !== "waiting") throw new Error(`"${found.share.path}" is not at work: it has ended, and runs nothing. A path that has work ready asks for it. Nothing was given.`)
+              if (read.machines.some(m => m.id === "local")) checkGrant(store, found.sessionId, read.machines, service.listJobs().map(j => shareJob(j)))
+              const at = Date.now(), minutes = numberOption(opt("minutes"), "minutes")
+              const { until: _before, freedAt: _read, say: _said, asked: wasAsked, ...kept } = found.share
+              // a sentence, as the path reads it followed by more: without its full stop "ask again for more Run no more than that"
+              const said = opt("say")?.replace(/\s+/g, " ").trim().slice(0, 300)
+              const say = said && !/[.!?]["')]?$/.test(said) ? `${said}.` : said
+              // it answers an ask of the path, or gives the same as the answer before it again: no news for the path (shareNews)
+              const asked = asksOf(store, lead).some(a => a.from === found.sessionId && !a.answeredAt && !a.closedAt) || (!!wasAsked && sameMachines(read.machines, found.share.machines))
+              setShare(store, found.sessionId, { ...kept, machines: read.machines, at, changedAt: at, ...(minutes && read.machines.length ? { until: at + Math.round(minutes * 60_000) } : {}), ...(say ? { say } : {}), asked })
+              changeAsks(store, lead, asks => asks.map(a => a.from === found.sessionId && !a.answeredAt ? { ...a, answeredAt: at } : a))
+              return { found, read, minutes, at }
+            }))
             // what stands given after it, as a fact: in a live run an ask was given 6 cores of this computer when 13
             // of its 15 were held, with no look at the shares (Santa, 2026-12-18)
             let given = ""
@@ -540,7 +561,7 @@ export async function runComputeCli(args: string[]): Promise<number> {
           const rows = used.paths.map(p => ({ path: p.path, state: p.atWork ? "at work" : "ended", has: shareWritten(p.share.machines), running: p.running, busy: p.busy, ...(p.idleMs !== undefined ? { idleMs: p.idleMs } : {}), ...(p.coresUsed !== undefined ? { coresUsed: p.coresUsed } : {}) }))
           const said = sharesNowLines(used, availableParallelism())
           const open = asksOf(store, reads!).filter(a => !a.answeredAt && !a.closedAt).map(a => ({ path: a.path, at: a.at, text: a.text }))
-          emit({ shares: rows, asks: open, leadBusy: used.leadBusy, localCores: used.localCores, unallotted: used.unallotted }, () => (said.length ? said.map(l => l + "\n").join("") : "No path has been given compute yet.\n")
+          emit({ shares: rows, asks: open, leadBusy: used.leadBusy, localCores: used.localCores, localReserved: used.localReserved, unallotted: used.unallotted }, () => (said.length ? said.map(l => l + "\n").join("") : "No path has been given compute yet.\n")
             + (open.length ? open.map(a => `Asked by ${a.path} at ${clockOf(a.at)}, not answered: ${a.text}\n`).join("") : ""))
           await idle()
           return 0
@@ -594,7 +615,7 @@ export async function runComputeCli(args: string[]): Promise<number> {
         }
       }
       case "wait": {
-        const ms = (numberOption(opt("seconds"), "seconds") ?? 30) * 1000
+        const ms = computeWaitMs(numberOption(opt("seconds"), "seconds") ?? 30)
         const jobs = await Promise.all(ids.map(one => service.wait(one, ms)))
         if (jobs.length === 1) emit(jobs[0]!, jobLine)
         else emit(jobs, all => all.map(jobLine).join(""))

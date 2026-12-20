@@ -329,3 +329,14 @@ test("a failed call that says the usage limit is hit is a limit, with the time t
   expect(codexUsageLimit("stream disconnected before completion")).toBeUndefined()
   expect(codexUsageLimit("exceeded retry limit, last status: 429 Too Many Requests")).toBeUndefined()
 })
+
+test("Codex keeps its state database and logs in the private call directory", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rs-codex-state-"))
+  try {
+    const args = await codexModelArgs(dir, { slug: "gpt-6.2-sol", display_name: "Sol", visibility: "list" }, [], "low")
+    expect(args).toContain("sqlite_home=" + JSON.stringify(dir))
+    expect(args).toContain("log_dir=" + JSON.stringify(dir))
+    expect(args).toContain('forced_login_method="chatgpt"')
+    expect(args).toContain("--ephemeral")
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})

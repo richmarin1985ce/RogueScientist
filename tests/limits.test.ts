@@ -157,3 +157,16 @@ describe("Antigravity's allowance, as agy usage prints it", () => {
   })
 })
 
+
+test("a past refusal is history, only a known live window blocks a new call", async () => {
+  const { heldUntil } = await import("../src/core/limits")
+  const unknown = mergeLimits(undefined, { windows: [], reached: "request limit" }, 100)
+  expect(heldUntil(unknown, 101)).toBeUndefined()
+  const full = mergeLimits(unknown, { windows: [
+    { name: "week", usedPercent: 100, resetsAt: 1000 },
+    { name: "day", usedPercent: 100, resetsAt: 500 },
+  ] }, 200)
+  expect(heldUntil(full, 201)).toBe(1000)
+  expect(heldUntil(full, 1001)).toBeUndefined()
+  expect(heldUntil(mergeLimits(full, { windows: [], reached: null }, 250), 300)).toBeUndefined()
+})

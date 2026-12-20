@@ -350,7 +350,7 @@ describe("what an agent is told about content Rogue Scientist can draw", () => {
   // list of machines it was given at its start showed how (--dataset OWNER/NAME); both failed and it read their logs.
   // The person: "lead shouldnt run jobs". Where research paths ask a compute manager for machines, the one that leads
   // is told to start none and is given no list of machines.
-  test("in the Laboratory with research paths, the one that leads is told to start no compute job and is given no list of machines", async () => {
+  test("in the Laboratory with research paths, only a local baseline precedes paths and the lead gets no list of machines", async () => {
     const core = start(undefined, true), cwd = core.workspace.tab.cwd
     try {
       const lead = core.lab.createSession({ target: { provider: "sim" }, cwd, space: "laboratory" })
@@ -358,7 +358,9 @@ describe("what an agent is told about content Rogue Scientist can draw", () => {
       await new Promise(r => setTimeout(r, 400))
       const told = core.lab.instructionsFor!(lead)!
       expect(told).toContain("Start no compute job yourself (roguescientist compute submit or batch), on this computer or another: work that needs machines goes to a path, which asks the manager for them.")
-      expect(told).not.toContain("--runtime local")
+      expect(told).toContain("Before the first path, the lead may measure the baseline with roguescientist compute submit --runtime local --name baseline -- COMMAND.")
+      expect(told).toContain("Once paths start, the following rule applies. Start no compute job yourself")
+      expect(told.replaceAll("compute submit --runtime local --name baseline -- COMMAND", "")).not.toContain("--runtime local")
       expect(told).not.toContain("processor cores")
       // the list goes to the compute manager, which gives the machines and knew the others by name only (r12)
       const list = core.helpers.manager.machines?.() ?? ""

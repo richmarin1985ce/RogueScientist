@@ -11,6 +11,10 @@
 set -euo pipefail
 
 main() {
+  # Pages fills this with the exact commit that passed macOS checks.
+  local packaged_revision=""
+  local revision="${ROGUESCIENTIST_REVISION:-$packaged_revision}" previous=""
+  [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || fail "Use the installer from the project page or set ROGUESCIENTIST_REVISION to a full Git commit ID."
   local repo="https://github.com/Venkat-RJ/RogueScientist.git"
   local dir="${ROGUESCIENTIST_DIR:-$HOME/.local/share/roguescientist}"
   local bin="${ROGUESCIENTIST_BIN:-$HOME/.local/bin}"
@@ -34,17 +38,35 @@ main() {
   fi
 
   if [ -d "$dir/.git" ]; then
-    say "Updating Rogue Scientist in $dir"
-    git -C "$dir" pull --ff-only --quiet
+    [ "$(git -C "$dir" config --get remote.origin.url)" = "$repo" ] || fail "The install directory belongs to another repository. Set ROGUESCIENTIST_DIR to a different location."
+    local edits
+    edits="$(git -C "$dir" status --porcelain)"
+    [ -z "$edits" ] || fail "The install directory has local changes. Nothing was updated."
+    previous="$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null || true)"
   else
-    [ -e "$dir" ] && fail "$dir exists and is not a copy of Rogue Scientist. Move it, or set ROGUESCIENTIST_DIR to another place."
-    say "Downloading Rogue Scientist to $dir"
+    [ ! -e "$dir" ] || fail "$dir already exists. Set ROGUESCIENTIST_DIR to a different location."
     mkdir -p "$(dirname "$dir")"
-    git clone --quiet --depth 1 "$repo" "$dir"
+    git init --quiet "$dir"
+    git -C "$dir" remote add origin "$repo"
   fi
 
-  say "Installing its packages"
-  (cd "$dir" && "$bun" install --frozen-lockfile --silent)
+  say "Installing Rogue Scientist revision $revision"
+  if [ "$previous" != "$revision" ]; then
+    git -C "$dir" fetch --quiet --no-tags --depth 1 origin "$revision"
+    git -C "$dir" checkout --quiet --detach "$revision"
+  fi
+  [ "$(git -C "$dir" rev-parse --verify HEAD)" = "$revision" ] || fail "The downloaded revision does not match."
+  if ! (cd "$dir" && "$bun" install --frozen-lockfile --silent); then
+    if [ -n "$previous" ] && [ "$previous" != "$revision" ]; then
+      git -C "$dir" checkout --quiet --detach "$previous"
+      (cd "$dir" && "$bun" install --frozen-lockfile --silent) || fail "Restored $previous but its packages could not be reinstalled."
+      say "Restored revision $previous."
+    fi
+    fail "Package installation failed."
+  fi
+  if [ -n "$previous" ] && [ "$previous" != "$revision" ]; then
+    say "To roll back, run this installer with ROGUESCIENTIST_REVISION=$previous."
+  fi
 
   # a command of that name that is not this copy's is left alone
   if [ -L "$link" ] && [ "$(readlink "$link")" != "$dir/bin/roguescientist" ]; then

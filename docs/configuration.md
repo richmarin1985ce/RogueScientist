@@ -332,8 +332,23 @@ you. Rogue Scientist answers each permission request with allow as it
 arrives and writes "Allowed, this conversation allows everything" to the
 activity log for each one.
 
-This is convenient and it is also a real grant: an agent can change or
-delete anything your user account can, in or outside the project.
+With the default macOS sandbox, covered commands and local jobs can write
+to the project, the application home, temporary folders and the caches
+listed under `sandbox`. They can still read other files and use the network.
+Native clients can have their own permissions. Without the write fence, a
+command can change or delete files anywhere your account can write.
+
+`roguescientist status --json` shows the default mode, the sandbox and each
+provider's research roles. Check `paths` and `reviews` separately. A provider
+used only for a review can receive the question and research notes. Set
+`research_roles` and `model_roles` before sharing a private project. These
+roles govern paths and reviews. Choosing a lead is a separate decision.
+
+A configured judge can run automatically in `allow-all`. Under more
+restrictive permissions, a numeric goal can wait for you to run the check.
+A model request may use quota or credit. A remote job transfers the inputs
+you stage. The Hugging Face Jobs credit check covers jobs on that service.
+Model inference uses a separate allowance.
 
 ### What `read-only` means
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { availableParallelism, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Store } from "../src/store/db"
 import { busyBySession } from "../src/compute/now"
@@ -94,10 +94,10 @@ test("the compute manager allots, a path's job runs only inside its share, a pat
   // a path may read how every path stands, and may not allot
   expect((await command("path", "shares")).out).toContain("strips (at work): has local:4")
   // for that piece of work and its length, with a word to the path, and with what stands given on this computer after it, as a fact
-  const gave = (await command("dean", "allot", "strips", "local:8", "kaggle", "--minutes", "20", "--say", "Kaggle for the long runs")).out
-  expect(gave).toMatch(/^"strips" may now use: this computer \(8 cores\), Kaggle, until \d\d:\d\d\.\nThis computer has \d+ cores: 8 are given to the 1 path at work/)
+  const gave = (await command("dean", "allot", "strips", `local:${Math.min(availableParallelism(), 8)}`, "kaggle", "--minutes", "20", "--say", "Kaggle for the long runs")).out
+  expect(gave).toMatch(new RegExp(String.raw`^"strips" may now use: this computer \(${Math.min(availableParallelism(), 8)} cores\), Kaggle, until \d\d:\d\d\.\nThis computer has \d+ cores: ${Math.min(availableParallelism(), 8)} are given to the 1 path at work`))
   const answered = await asking
-  expect(answered.exit).toBe(0); expect(answered.out).toMatch(/^You were given: this computer \(8 cores\), Kaggle, until \d\d:\d\d\. Written as: local:8 kaggle\. The compute manager says: Kaggle for the long runs\. On Kaggle: Each job there has a machine of 4 processor cores to itself, and Kaggle runs at most 5 jobs on processors at once: more are refused \("Maximum batch CPU session count of 5 reached"\)\. Several runs can share one job's 4 cores\. Start this work as jobs/)
+  expect(answered.exit).toBe(0); expect(answered.out).toMatch(new RegExp(String.raw`^You were given: this computer \(${Math.min(availableParallelism(), 8)} cores\), Kaggle, until \d\d:\d\d\. Written as: local:${Math.min(availableParallelism(), 8)} kaggle\. The compute manager says: Kaggle for the long runs\. On Kaggle: Each job there has a machine of 4 processor cores to itself, and Kaggle runs at most 5 jobs on processors at once: more are refused \("Maximum batch CPU session count of 5 reached"\)\. Several runs can share one job's 4 cores\. Start this work as jobs`))
   // and it is told to start that work as jobs: a path given 12 cores ran 12 programs in its own shell, was listed as
   // running no job, and lost 6 of them to the next path that asked (a live run, 2026-12-18)
   expect(answered.out).toEndWith("Start this work as jobs (roguescientist compute batch, or submit): a shell program can appear in CPU samples, but only managed jobs have a job record, logs and a stop command.\n")
@@ -151,9 +151,9 @@ test("machines are given to work that is ready: a path holds none until it asks,
   expect((await command("spent", "mine")).out).toMatch(/holds no machine now: those of its last piece of work were free again at \d\d:\d\d\./)
   expect((await command("dean", "shares")).out).toContain("strips (at work): has none; runs now no job")
   // given again for the next piece, it holds them until then, and the manager reads until when
-  expect((await command("dean", "allot", "strips", "local:4", "--minutes", "30")).out).toMatch(/until \d\d:\d\d\./)
-  expect((await command("dean", "shares")).out).toMatch(/strips \(at work\): has local:4 until \d\d:\d\d; runs now no job/)
-  expect((await command("spent", "mine")).out).toMatch(/this computer \(4 cores\), until \d\d:\d\d\. Written as: local:4\./)
+  expect((await command("dean", "allot", "strips", `local:${Math.min(availableParallelism(), 4)}`, "--minutes", "30")).out).toMatch(/until \d\d:\d\d\./)
+  expect((await command("dean", "shares")).out).toMatch(new RegExp(String.raw`strips \(at work\): has local:${Math.min(availableParallelism(), 4)} until \d\d:\d\d; runs now no job`))
+  expect((await command("spent", "mine")).out).toMatch(new RegExp(String.raw`this computer \(${Math.min(availableParallelism(), 4)} cores\), until \d\d:\d\d\. Written as: local:${Math.min(availableParallelism(), 4)}\.`))
   expect((await command("spent", "submit", "--json", "--", process.execPath, "-e", "console.log(1)")).exit).toBe(0)
   // an ask whose turn ended with no share set is answered with that (collab/manager.ts): the path does not wait it out
   const asking = command("fresh", "ask", "one short check, 2 minutes", "--seconds", "30")
@@ -164,15 +164,16 @@ test("machines are given to work that is ready: a path holds none until it asks,
   expect(nothing.exit).toBe(0); expect(nothing.out).toBe("The compute manager changed nothing: you have no machine.\n")
   // an answer to an ask is marked as that, and so is the same answer given again: in a live run the manager ran one
   // answer twice, four seconds apart, and the path was told the second as a change it had not asked for
+  expect((await command("dean", "allot", "strips", "none")).exit).toBe(0)
   const asked = command("fresh", "ask", "6 runs, 3 minutes", "--seconds", "30")
   await Bun.sleep(1500)
-  await command("dean", "allot", "bands", "local:6", "--minutes", "3")
+  await command("dean", "allot", "bands", `local:${Math.min(availableParallelism(), 6)}`, "--minutes", "3")
   await asked
-  await command("dean", "allot", "bands", "local:6", "--minutes", "3")
+  await command("dean", "allot", "bands", `local:${Math.min(availableParallelism(), 6)}`, "--minutes", "3")
   const read = new Store(join(home, "roguescientist.db"))
   try {
     const held = shareOf(read, "fresh")!.share
-    expect(held).toMatchObject({ machines: [{ id: "local", cores: 6 }], asked: true })
+    expect(held).toMatchObject({ machines: [{ id: "local", cores: Math.min(availableParallelism(), 6) }], asked: true })
     expect(shareNews(read, "lead", "fresh", held)).toBeUndefined()
   } finally { read.close() }
   // and a change the path did not ask for is news for it
@@ -673,3 +674,35 @@ test("a batch collects only each variant's own output, and invalid output declar
   const dir = await command(undefined, "submit", "--runtime", "kaggle", "--output", "out", "--", "true")
   expect(dir.err).toContain("is a directory")
 }, 30_000)
+
+test("fresh shell samples count once against the path and the home, then expire", async () => {
+  const { recordOutside, SAMPLE_MS } = await import("../src/compute/direct")
+  const { localCapacity, localRoom } = await import("../src/compute/share")
+  const store = new Store(join(home, "roguescientist.db"))
+  const now = Date.now()
+  try {
+    store.saveSession(session("lead", { space: "laboratory", status: "idle" }))
+    store.saveSession(session("path", { parentId: "lead" }))
+    store.saveSession(session("nested", { parentId: "path" }))
+    const share: Share = { lead: "lead", path: "scan", machines: [{ id: "local", cores: 2 }], at: now, until: now + 3000 }
+    setShare(store, "path", share)
+    const busy = busyBySession([
+      "100 1 98.0 ./scan ROGUESCIENTIST_SESSION_ID=nested",
+      "101 1 99.0 ./managed ROGUESCIENTIST_SESSION_ID=path ROGUESCIENTIST_JOB_ID=job-a",
+      "102 1 99.0 ./other ROGUESCIENTIST_SESSION_ID=unrelated",
+    ].join("\n"))
+    recordOutside(store, busy, now)
+    const jobs = [{ sessionId: "path", machine: "local", status: "running", createdAt: now }]
+    expect(localRoom(store, { share, owner: "path" }, jobs, now)).toEqual({ cores: 2, running: 2, outside: 0.98 })
+    expect(localCapacity(store, jobs, "other", now, 4).available).toBe(2)
+    expect(localCapacity(store, jobs, "other", now + 4000, 4).available).toBe(2)
+    expect(localCapacity(store, jobs, "other", now + 2 * SAMPLE_MS, 4).available).toBe(3)
+    setShare(store, "path", { ...share, machines: [{ id: "local", cores: 1 }] })
+    const denied = await command("path", "submit", "--runtime", "local", "--", "true")
+    expect(denied.exit).not.toBe(0)
+    expect(denied.err).toContain("recent shell activity")
+    recordOutside(store, new Map(), now + 1)
+    recordOutside(store, busy, now)
+    expect(localCapacity(store, jobs, "path", now + 1, 4).outside).toBe(0)
+  } finally { store.close() }
+})

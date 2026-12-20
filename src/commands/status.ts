@@ -1,6 +1,8 @@
 /**
  * roguescientist status and roguescientist sessions: what this computer has signed in, and the conversations kept.
  */
+import { buildIdentity } from "../core/pin"
+import { breaksOf } from "../board/score"
 import { bestRow } from "../board/judge"
 import type { KeptSaved } from "../board/keep"
 import { provenanceOf } from "../board/provenance"
@@ -20,7 +22,7 @@ export async function status(json: boolean): Promise<number> {
   const core = start({ cwd: process.cwd() })
   await core.lab.refreshProviders()
   const { lab, store } = core
-  const agents = [...lab.providers.values()].map(p => { const a = lab.availability.get(p.id); return { id: p.id, name: p.name, kind: p.kind, installed: !!a?.installed, usable: !!a?.installed && !a?.blocked, version: a?.version, auth: a?.auth, localLogin: a?.localLogin, detail: a?.blocked ?? a?.detail, capabilities: p.capabilities, limits: lab.limits.get(p.id) ?? null } })
+  const agents = [...lab.providers.values()].map(p => { const a = lab.availability.get(p.id); return { id: p.id, name: p.name, kind: p.kind, paths: lab.mayResearch(p.id), reviews: lab.mayThink(p.id), installed: !!a?.installed, usable: !!a?.installed && !a?.blocked, version: a?.version, auth: a?.auth, localLogin: a?.localLogin, detail: a?.blocked ?? a?.detail, capabilities: p.capabilities, limits: lab.limits.get(p.id) ?? null } })
   const own = store.sessions(500)
   const attention = lab.openAttention().map(a => ({ kind: a.kind, title: a.title, sessionId: a.sessionId, createdAt: a.createdAt }))
   const runs = core.collab.list().slice(0, 10).map(r => ({ id: r.id, name: r.name, status: r.status, startedAt: r.startedAt, endedAt: r.endedAt }))
@@ -38,21 +40,30 @@ export async function status(json: boolean): Promise<number> {
       id: r.id, title: r.title, agent: lab.providers.get(r.provider)?.name ?? r.provider, status: r.status, changedAt: r.updatedAt, cwd: r.cwd, parentId: r.parentId ?? null, role: r.role ?? null, usage: r.usage ?? null,
       kept: keptLive ? { since: keptLive.since, until: keptLive.until, turnsLeft: keptLive.turns ?? null, asked: keptLive.asked } : null,
       best: found ? {
-        score: found.best.score, goal: found.goal, tried: found.tried, note: typeof note === "string" && note ? note : null, row: found.best.n, provenance: origin ?? null,
+        score: found.best.score, breaks: breaksOf(found.best.row), goal: found.goal, tried: found.tried, note: typeof note === "string" && note ? note : null, row: found.best.n, provenance: origin ?? null,
         from: origin ? provenanceLine(origin, { at: true, where: true }) : `row ${found.best.n}: Rogue Scientist has no record of where it came from`
       } : null
     }]
   })
+  const build = buildIdentity(VERSION)
+  const access = {
+    mode: lab.config.permission_mode,
+    scope: "Connected providers may receive project context. Remote jobs transfer staged inputs. Model and compute use can consume quotas or credit.",
+    tools: lab.config.permission_mode === "allow-all" ? "Edits, commands and configured judges can run without confirmation." : "Tool approval follows the current permission mode.",
+  }
   const data = {
-    version: VERSION, config: { path: configPath(), issues: lab.loaded.issues }, database: dbPath(),
+    version: VERSION, build, access, config: { path: configPath(), issues: lab.loaded.issues }, database: dbPath(),
     defaultAgent: lab.defaultTarget() ?? null, agents, sandbox: fenceWords(),
     sessions: { roguescientist: own.length, discovered: store.nativeCounts() },
     running, attention, runs,
     note: "Rogue Scientist has no background service: agents run only while the interface or a roguescientist run command is open.",
   }
   if (json) { out(JSON.stringify(data, null, 2) + "\n"); return 0} 
-  say(`Rogue Scientist ${VERSION}`); say(); say("Agents")
-  for (const a of agents) if (a.installed || a.kind === "native" || a.kind === "model") say(`  ${a.usable ? "●" : "○"} ${a.name.padEnd(18)} ${a.version ? a.version + "  " : ""}${a.detail ?? ""}`)
+  say(`Rogue Scientist ${VERSION} (code ${build.code}${build.revision ? ", revision " + build.revision.slice(0, 12) : ""})`)
+  say(`Default permission mode ${access.mode}. ${access.tools}`)
+  say(access.scope)
+  say(); say("Agents")
+  for (const a of agents) if (a.installed || a.kind === "native" || a.kind === "model") say(`  ${a.usable ? "●" : "○"} ${a.name.padEnd(18)} ${a.version ? a.version + "  " : ""}${a.detail ?? ""}${a.usable ? "  " + [a.paths && "paths", a.reviews && "reviews"].filter(Boolean).join(", ") : ""}`)
   const missing = agents.filter(a => !a.installed && a.kind === "acp").map(a => a.name)
   if (missing.length) say(`  not installed: ${missing.join(", ")}`)
   // how much of each allowance is used, as the agent said at its last turn here

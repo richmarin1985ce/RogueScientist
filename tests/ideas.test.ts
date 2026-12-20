@@ -60,9 +60,9 @@ test("ideas said one after another with no experiment between them are counted b
   const ideas = [idea("luna", now - 8 * min), idea("amber", now - 7 * min), idea("luna", now - 5 * min), idea("luna", now - 1 * min)]
   // the first idea of a path is only noted
   expect(saidNotRun(ideas.slice(0, 2), "luna", undefined, now)).toBeUndefined()
-  expect(saidNotRun(ideas, "luna", undefined, now)).toBe("That is 3 ideas you have said in 8 min, and you have started no experiment yet.")
+  expect(saidNotRun(ideas, "luna", undefined, now)).toBe("You recorded 3 ideas in 8 min. No managed job is recorded for this path.")
   // an experiment started since: what was said before it is not counted
-  expect(saidNotRun(ideas, "luna", now - 6 * min, now)).toBe("That is 2 ideas you have said since you last started an experiment, 5 min of them.")
+  expect(saidNotRun(ideas, "luna", now - 6 * min, now)).toBe("You recorded 2 ideas over 5 min after your last managed job was submitted.")
   expect(saidNotRun(ideas, "luna", now - 2 * min, now)).toBeUndefined()
   expect(saidNotRun(ideas, "amber", undefined, now)).toBeUndefined()
 })
@@ -141,7 +141,12 @@ test("the ideas command says how each close row stands, in words and as JSON, an
     expect(plain.exit).toBe(0)
     expect(plain.out).toContain(`  row 2 by path "one": ${idea} (taken back: same households crossed the split; its 0.96 does not count)`)
     expect(plain.out).not.toContain("measured by"); expect(plain.out).not.toContain("(score 0.96)"); expect(plain.out).not.toContain("(accuracy 0.96)")
+    const evidence = new Store(join(home, "roguescientist.db"))
+    try { evidence.logEvent({ sessionId: "two", type: "compute.direct", source: "roguescientist", summary: "Sampled shell CPU" }) }
+    finally { evidence.close() }
     const json = JSON.parse((await run("two", "--json", idea)).out)
+    expect(json.unrun).toContain("No managed job is recorded for this path. CPU activity was also measured outside managed jobs.")
+    expect(json.unrun).not.toContain("no experiment")
     expect(json.close).toEqual([`row 2 by path "one": ${idea} (taken back: same households crossed the split; its 0.96 does not count)`])
     expect(json.rows).toEqual([{ n: 2, path: "one", note: idea, of: "accuracy", score: 0.96, counts: false, out: { by: "file", why: "same households crossed the split" } }])
     // nothing refuses the idea: a corrected experiment can still be said and tried

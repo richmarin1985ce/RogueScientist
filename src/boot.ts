@@ -25,6 +25,7 @@ import { Feed } from "./board/feed"
 import { ComputeService } from "./compute/service"
 import { computeLeft, idleSaid, sharesSaid, standFacts, waitsNow } from "./collab/left"
 import { sampleSessions, computeMap, jobsUsed, lookups, nowLine, ranWhere, runningHere, standsIdle, usedSince, type MachineNow, type UsageSample } from "./compute/now"
+import { recordOutside, SAMPLE_MS } from "./compute/direct"
 import { watchUsage, type MachineUsage } from "./compute/usage"
 import { availableParallelism } from "node:os"
 import { mkdirSync, statSync, writeFileSync } from "node:fs"
@@ -32,7 +33,7 @@ import { join } from "node:path"
 import { boardProblems, dataFiles, feedbackText, refusedBlocks, refusedBoards, seenHint } from "./board/feedback"
 import { boardFacts, layoutProblems, tooShort } from "./board/seen"
 import { helperScoreHint, SCORE_HINT, triedHere } from "./board/memory"
-import { KEEP_OPENING, Keeper, broughtIn, keeping, kept, type Kept } from "./board/keep"
+import { KEEP_OPENING, Keeper, broughtIn, keeping, kept, targetMeasure, type Kept } from "./board/keep"
 import { bestScore, deadlineOf, goalOfBrief } from "./board/goal"
 import { gainSaid, hearsNow, sameStand, standStep, toldFor, type StoodTold } from "./board/stood"
 import { NO_END, paceWith, stillWords } from "./board/plateau"
@@ -46,7 +47,7 @@ import { alikeSaid, landedSaid, linesOf } from "./board/lines"
 import { noveltyLine } from "./board/space"
 import { attemptNovelty } from "./board/novelty"
 import { collectSpacePoints } from "./collab/space"
-import { namedATime, stillReached } from "./core/limits"
+import { heldUntil } from "./core/limits"
 import { linePaths } from "./collab/lines"
 import { bestRow, judgeFor, judgeText, judged, judgedHolds, judgedLine, judging, readScoreFile, runJudge } from "./board/judge"
 import { rowHash } from "./board/row-identity"
@@ -505,29 +506,34 @@ Use '${launcher.replaceAll("'", "'\\''")}' for roguescientist commands. See comp
       return stopped.reduce<number>((a, b) => a + b, 0)
     }
     // what this computer is doing is said with each "go on": the agent decides from it how much to run side by side (compute/now.ts)
-    let sampling = false
+    let sampling = false, outside = false
     let observed: Awaited<ReturnType<typeof sampleSessions>>
     stopUsage?.(); stopUsage = watchUsage(usage => {
       // A native tool can run an entire solver without ever submitting a job. Preserve
       // point samples while the conversation is active, even when no path asks for a machine.
       const active = lab.activeSessions().filter(s => !s.elsewhere && s.record.status === "working" && lab.spaceOf(s) === "laboratory")
-      if (!sampling && active.length) {
+      if (!sampling && (active.length || outside)) {
+        const at = Date.now()
         sampling = true
         void sampleSessions().then(sample => {
           if (closing) return
           observed = sample
-          for (const { record } of active) {
-            const use = sample?.get(record.id)
-            if (!use?.outside || use.outsideCores < 0.05) continue
-            store.logEvent({ sessionId: record.id, type: "compute.direct", source: "roguescientist",
-              summary: `Outside managed jobs, ${use.outside} programs used about ${use.outsideCores.toFixed(1)} cores at this sample.`,
+          if (!sample) { outside = false; return }
+          // Keep sampling a shell child even if its parent turn is idle.
+          const direct = recordOutside(store, sample, at)
+          outside = direct.length > 0
+          for (const [sessionId, use] of direct) {
+            const session = lab.activeSessions().find(s => s.record.id === sessionId)
+            if (!session || session.elsewhere || lab.spaceOf(session) !== "laboratory") continue
+            store.logEvent({ sessionId, ts: at, type: "compute.direct", source: "roguescientist",
+              summary: `Outside managed jobs, ${use.outside} ${use.outside === 1 ? "program" : "programs"} used about ${use.outsideCores.toFixed(1)} cores at this sample.`,
               data: { outsideCores: use.outsideCores, programs: use.outside } })
           }
         }).catch(() => {}).finally(() => { sampling = false })
-      } else if (!active.length) observed = undefined
+      }
       machineUsage = usage
       try { usageSeen.push({ at: Date.now(), cpu: usage.cpu, jobs: runningHere(compute.listJobs()).length }); if (usageSeen.length > 720) usageSeen.shift() } catch { /* this look is left out */ }
-    }, 5000)
+    }, SAMPLE_MS)
     lookAtMachines(); { const again = setInterval(lookAtMachines, 60_000); again.unref?.(); const stop = stopUsage; stopUsage = () => { stop?.(); clearInterval(again) } }
     // While an agent or a job is at work the computer is kept awake: a Mac left alone slept through the hour of
     // every path (src/core/awake.ts). A stretch it slept all the same is said in each conversation that was at
@@ -577,7 +583,8 @@ Use '${launcher.replaceAll("'", "'\\''")}' for roguescientist commands. See comp
     const takeGoal = (s: { record: { id: string }; items: Parameters<typeof latestBrief>[0] }, quiet = false) => {
       const id = s.record.id, live = lab.session(id)
       if (!live || live.record.parentId || live.record.runId || live.elsewhere || lab.spaceOf(live) !== "laboratory") return
-      const said = latestBrief(s.items)?.brief.goal, goal = goalOfBrief(said)
+      const brief = latestBrief(s.items)?.brief, said = brief?.goal, goal = goalOfBrief(said)
+      if (brief?.scoreName) keeping.keeper?.bindMeasure(id, brief.scoreName)
       // a goal that is kept takes one thing from a later brief: the best result known of others, which is a fact
       // and ends nothing (the measure of whether the score moves, paceOf)
       if (!goal) return
@@ -588,7 +595,13 @@ Use '${launcher.replaceAll("'", "'\\''")}' for roguescientist commands. See comp
         try { if (store.get<string | null>(`goal-brief:${id}`, null) !== key) store.set(`goal-brief:${id}`, key) } catch { /* still kept */ }
         return
       }
-      try { if (store.get<string | null>(`goal-brief:${id}`, null) === key) return; store.set(`goal-brief:${id}`, key) } catch { return }
+      try {
+        const prior = store.get<string | null>(`goal-brief:${id}`, null)
+        const previous = prior ? goalOfBrief(JSON.parse(prior)) : undefined
+        // A new outside result or a rewritten time budget is not a fresh goal.
+        if (previous?.objective === goal.objective && previous.target?.value === goal.target?.value && previous.target?.way === goal.target?.way) return
+        store.set(`goal-brief:${id}`, key)
+      } catch { return }
       const now = Date.now(), until = deadlineOf(goal, live.items, now)
       if (until !== undefined && until <= now) { lab.addNotice(id, "info", `The goal in the agent's brief was not taken up: the time you gave was up at ${clockAt(until)}.`); return }
       const refused = keeping.keeper?.start(id, { minutes: goal.minutes, turns: goal.turns, ...(until !== undefined ? { until } : {}) }, now, { objective: goal.objective, ...(goal.target ? { target: goal.target } : {}), ...(goal.known !== undefined ? { known: goal.known } : {}), byAgent: true, ...(quiet ? { quiet } : {}) })
@@ -643,13 +656,28 @@ Use '${launcher.replaceAll("'", "'\\''")}' for roguescientist commands. See comp
         if (lab.spaceOf(lead) !== "laboratory") return []
         const all = [...lead.history, ...lead.items]
         takeGoal({ record: lead.record, items: all }, true)
+        const brief = latestBrief(all)?.brief, active = kept.get(lead.record.id)
+        if (brief?.goal && !active?.objective) return ["No goal is active. The person can use /goal resume after Stop, or set a fresh goal."]
         let rows = 0, scored = 0, noise: number | undefined
-        try { const read = readScoreFile(lead.record.cwd); rows = read?.rows.length ?? 0; scored = read?.rows.filter(r => !r.out && Number.isFinite(r.score)).length ?? 0; noise = read?.noise } catch { /* taken as none */ }
+        try {
+          const read = readScoreFile(lead.record.cwd)
+          rows = read?.rows.length ?? 0
+          const bound = active?.target && read ? targetMeasure(active.target, read) : active?.target?.scoreName
+          if (bound) keeping.keeper?.bindMeasure(lead.record.id, bound)
+          if (bound && brief?.scoreName && brief.scoreName !== bound) return [`a baseline for the active goal's measure "${bound}"`]
+          const name = bound ?? brief?.scoreName
+          if (read && name && name !== read.name) return [`a baseline for "${name}" (the current score file measures "${read.name ?? "unnamed"}")`]
+          const legacy = !name && brief?.measure && read?.name && brief.measure !== read.name
+          const after = legacy ? active?.rows0 ?? rows : 0
+          scored = read?.rows.filter(r => !r.out && Number.isFinite(r.score) && r.n > after && (!name || r.of === name)).length ?? 0
+          if (legacy && !scored) return ['a matching baseline (set "scoreName" in the brief to the exact name in the score file)']
+          noise = read?.noise
+        } catch { return ["a readable score file"] }
         // Nothing else holds the first paths back. From 2026-12-09 Rogue Scientist asked the minds it asks at a plateau
         // for a view before the first path, and the paths waited for their answers; the literature survey waited
         // with them from 2026-12-12. On 2026-12-15 the person made both the judgement of the one that leads: there is
         // a time to seek an opinion from others, and it asks with roguescientist think and roguescientist survey.
-        return missingBeforePaths({ brief: latestBrief(all)?.brief, goal: kept.has(lead.record.id), rows, scored, ...(noise !== undefined ? { noise } : {}) })
+        return missingBeforePaths({ brief, goal: !!active?.objective, rows, scored, ...(noise !== undefined ? { noise } : {}) })
       }
       // The literature survey (prior/survey.ts), started when the one that leads asks for it (roguescientist survey
       // "what to look for", which writes the ask where this reads it). From 2026-12-12 Rogue Scientist started it
@@ -692,7 +720,8 @@ Use '${launcher.replaceAll("'", "'\\''")}' for roguescientist commands. See comp
         if (searchReady === false || !searchRoutes().length) return refuse("no signed-in service here can carry a search of the web")
         // the agent of the one that leads on its model, where that may be given research; else an agent that may
         const own = lab.modelChoices().find(p => p.id === lead.record.provider)
-        const provider = own && lab.mayResearch(own.id) ? own : lab.pathChoices().find(p => { const l = lab.limits.get(p.id); return !l || !stillReached(l, Date.now()) })
+        const available = (id: string) => heldUntil(lab.limits.get(id), Date.now()) === undefined
+        const provider = own && lab.mayResearch(own.id) && available(own.id) ? own : lab.pathChoices().find(p => available(p.id))
         if (!provider) return refuse("no agent here may be given research now")
         const all = [...lead.history, ...lead.items], brief = latestBrief(all)?.brief
         const model = process.env.ROGUESCIENTIST_SURVEY_MODEL?.trim() || (provider.id === lead.record.provider && lead.record.model && lab.mayResearch(provider.id, lead.record.model) ? lead.record.model : lab.usualFor(provider.id, "paths"))
@@ -773,7 +802,7 @@ Use '${launcher.replaceAll("'", "'\\''")}' for roguescientist commands. See comp
       // before a real gain is said, and when the answers asked with a plateau come back (Helpers.askFresh)
       const hearsOf = (id: string, at = Date.now()): boolean => {
         const s = lab.session(id), limit = s ? lab.limits.get(s.record.provider) : undefined
-        return !!s && hearsNow(kept.get(id), !!(limit && stillReached(limit, at) && namedATime(limit, at)), at)
+        return !!s && hearsNow(kept.get(id), heldUntil(limit, at) !== undefined, at)
       }
       h.hears = id => hearsOf(id)
       const paceOf = (k: Kept) => paceWith(k, againMs(PATH_MINUTES), (from, to) => { look(); return away.between(from, to) })

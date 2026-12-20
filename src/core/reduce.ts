@@ -98,8 +98,13 @@ export function reduceItems(items: Item[], e: AgentEvent, now = Date.now(), from
       }
       return next
     }
-    case "notice":
+    case "notice": {
+      // The provider's retry details can differ while the visible line stays
+      // identical. Lab records each wait in the activity log and usage history.
+      const last = items.at(-1)
+      if (e.wait && last?.kind === "notice" && last.text === e.text && last.level === e.level) return items
       return [...items, { kind: "notice", id: `n${now}-${items.length}`, ts: now, level: e.level, text: e.text }]
+    }
     case "turn-end": {
       let next = settle(items)
       // A tool of this turn still "running" when the turn ends never reported back: that is not a success, so a

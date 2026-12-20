@@ -247,6 +247,33 @@ describe("what Rogue Scientist finds out about a turn by itself", () => {
     await lab.shutdown()
   })
 
+  test("a manager and lead cannot claim changes from another path in their shared directory", async () => {
+    const cwd = tempDir("roguescientist-shared-")
+    const work = async (emit: (e: AgentEvent) => void) => {
+      await sleep(60)
+      writeFileSync(join(cwd, "other-path.csv"), String(Date.now()))
+      emit({ type: "text", id: "answer", text: "No change." })
+      emit({ type: "turn-end", reason: "completed" })
+    }
+    const { lab, store } = await makeLab({}, [scripted([work, work]).provider])
+    try {
+      const target = { provider: "scripted" }
+      const lead = lab.createSession({ target, cwd })
+      const manager = lab.createSession({ target, cwd, parentId: lead.record.id, role: "helper" })
+      const path = lab.createSession({ target, cwd, parentId: lead.record.id, role: "helper" })
+      store.saveSession({ ...path.record, status: "working" })
+      await lab.send(manager.record.id, "review allocations")
+      await lab.send(lead.record.id, "review results")
+      await until(() => store.events({ type: "files.observed" }).length === 2)
+      for (const s of [manager, lead]) {
+        expect(store.events({ sessionId: s.record.id, type: "files.observed" })[0]?.data).toMatchObject({ files: [{ path: "other-path.csv" }] })
+        expect(s.items.some(i => i.kind === "assistant")).toBe(true)
+        expect(s.items.filter(i => i.kind === "files")).toHaveLength(0)
+        expect(store.events({ sessionId: s.record.id, type: "files.written" })).toHaveLength(0)
+      }
+    } finally { await lab.shutdown() }
+  })
+
   test("a command allowed after a wait counts its time from the answer, and one that was refused never ran", async () => {
     const asks = (id: string) => (emit: (e: AgentEvent) => void) => {
       emit({ type: "tool-start", id, tool: "shell", toolKind: "exec", title: "make" })

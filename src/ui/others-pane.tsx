@@ -97,6 +97,9 @@ export function OthersPane({ paneId, sessionId, width, height, boxed }: {
   const c = useTheme()
   const active = useActive()
   const at = useTopic("sessions")
+  // On restore, provider discovery can finish without a change to any conversation.
+  const providers = useTopic("providers")
+  useTopic("limits")
   const inner = Math.max(20, width - 4)
   const nameOf = (provider: string) => app.lab.providers.get(provider)?.name ?? provider
   // the compute manager is no sub agent: it gives the paths their machines, and its conversation has its own pane under Compute
@@ -204,7 +207,7 @@ export function OthersPane({ paneId, sessionId, width, height, boxed }: {
   // Gemini and the free OpenRouter models signed in and offered to the agent, the pane named Claude alone, and the
   // person took the others for missing, and asked why it had only Claude and Codex and not Gemini and the free
   // OpenRouter models (2026-12-07). Which of them is brought in stays the choice of the agent that leads.
-  const choices = useMemo(() => { try { return app.lab.modelChoices().map(p => ({ id: p.id, name: p.name })) } catch { return [] } }, [sessionId, at, tick])
+  const choices = useMemo(() => app.lab.modelChoices().map(p => ({ id: p.id, name: p.name })), [app.lab, providers])
   const available = choices.map(p => p.name)
   // An agent whose usage limit is reached is not "ready": with Gemini's quota gone for days and the router's free
   // requests used up, both stood here as ready, and paths on them failed in their first seconds (2026-12-07).
@@ -256,7 +259,7 @@ export function OthersPane({ paneId, sessionId, width, height, boxed }: {
   // The services side by side, each with its logo, how many times it was brought in and how many of those failed
   // (kit/providers.ts). One at a usage limit has a row of its own in words, as every service had before.
   function othersAgents() {
-    if (!names.length) return <text wrapMode="none" selectable={false} fg={c.faint}>{fit("No other model is signed in, so Rogue Scientist has no sub researcher to bring in.", inner)}</text>
+    if (!names.length) return <text wrapMode="none" selectable={false} fg={c.faint}>{fit(app.lab.discovering ? "Checking model providers…" : "No model available", inner)}</text>
     return <>
       {grid.rows.map((row, r) => <box key={r} height={1} flexShrink={0} flexDirection="row">
         {row.map((cell, k) => { const col = grid.cols[k]!; return <box key={cell.name} flexDirection="row" flexShrink={0} marginRight={k < row.length - 1 ? BETWEEN : 0}>

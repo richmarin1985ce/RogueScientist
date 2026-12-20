@@ -339,6 +339,22 @@ describe("headless commands", () => {
     headless.close()
   }, T)
 
+  test("a Ghostty startup crash leaves the saved conversation open in the calling terminal", async () => {
+    const fx = fixture()
+    const first = lastLine((await roguescientist(fx, ["run", "--agent", "sim", "--json", "tell me about the cache"])).stdout)
+    const mock = join(fx.home, "Applications/Rogue Scientist.app/Contents/Resources/Ghostty.app/Contents/MacOS")
+    mkdirSync(mock, { recursive: true })
+    writeFileSync(join(mock, "ghostty"), '#!/bin/sh\necho tried >> "$HOME/ghostty-attempts"\nexit 134\n', { mode: 0o700 })
+    const t = terminal(fx, ["resume", first.sessionId], { env: { TERM_PROGRAM: "Apple_Terminal" } })
+    expect(await t.wrote("Ghostty could not open Rogue Scientist (exit 134)")).toBe(true)
+    expect(await t.shows("tell me about the cache", 6000)).toBe(true)
+    t.write("\x11")
+    expect(await t.exit()).toBe(0)
+    t.close()
+    expect(readFileSync(join(fx.home, "ghostty-attempts"), "utf8")).toBe("tried\n")
+    expect(stored(fx).sessions.map(s => s.id)).toEqual([first.sessionId])
+  }, T)
+
   test("think puts one question to one agent and prints its answer, recorded as a conversation that is no path", async () => {
     const fx = fixture("thinks_only: [codex]\n")
     const alone = await roguescientist(fx, ["think"])
@@ -444,3 +460,16 @@ describe("headless commands", () => {
     expect(done.code).toBe(0); expect(done.stderr).toContain("info: New best: row 2 of roguescientist-score.jsonl, score 2.2 (lower is better; it was 2.5, row 1). Written in this turn; the code it ran is saved: git ")
   }, T)
 })
+
+test("status identifies the actual code and explains access", async () => {
+  const fx = fixture()
+  const version = await roguescientist(fx, ["version"])
+  expect(version.code).toBe(0)
+  const status = JSON.parse((await roguescientist(fx, ["status", "--json"])).stdout)
+  expect(status.build.code).toMatch(/^[a-f0-9]{16}$/)
+  expect(status.build.version).toEqual(version.stdout.trim())
+  expect(status.build.version).toMatch(/^\d+\.\d+\.\d+$/)
+  expect(status.access.mode).toBeDefined()
+  expect(status.access.scope).toContain("project")
+  expect(status.agents.find((a: { id: string }) => a.id === "sim")).toMatchObject({ paths: true, reviews: true })
+}, T)

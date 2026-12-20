@@ -50,6 +50,8 @@ export interface Brief {
   type: "brief"; title?: string
   problem: string
   measure?: string
+  /** Exact ledger name, separate from the prose description of the measurement. */
+  scoreName?: string
   baseline?: string
   budget?: string
   data: string[]
@@ -386,6 +388,7 @@ function check(o: Record<string, unknown>): Block {
         // the rows of a brief are sentences, often the person's own: a task said in 470 characters was refused as a
         // problem of more than 400, and the Board stayed without a brief (a live run, 2026-12-14)
         type: "brief", title, problem: text(o.problem, "problem", true, BLOCK_LIMITS.prose)!, measure: text(o.measure, "measure", false, BLOCK_LIMITS.prose), baseline: text(o.baseline, "baseline", false, BLOCK_LIMITS.prose),
+        ...(o.scoreName !== undefined ? { scoreName: text(o.scoreName, "scoreName", true) } : {}),
         budget: text(o.budget, "budget", false), stopped: text(o.stopped, "stopped", false),
         data: many(o.data, "data").map((d, i) => text(d, `data ${i + 1}`)!),
         approaches: many(o.approaches, "approaches").map((raw, i) => (isObj(raw)
@@ -561,16 +564,16 @@ Start the work in this turn. A final reply ends the turn, so a plan alone runs n
 
 ## Order
 1. Read enough to understand the task. Send the brief as a message in this turn before searching or measuring. Include a goal for work that spans turns.
-2. For scored work, measure the baseline with the judge and record it with its noise.
+2. For scored work, measure the baseline and record it with its noise and exact scoreName. Before paths start the lead may run the baseline as a local job with roguescientist compute submit --runtime local --name baseline -- COMMAND. Use the configured judge when present.
 
 ## Board
 Write the brief for someone who has never seen this problem and reads only the card. Each row says one thing that no other row says.
 Use one JSON object in a fenced block labelled roguescientist. Replace placeholders and omit unknowns.
 \`\`\`roguescientist
-{"type":"brief","title":"short project name","problem":"given, sought, difficulty","measure":"metric, data, program, direction","baseline":"initial, current and known results with sources","budget":"limits","data":["..."],"approaches":[{"name":"...","why":"question","by":"agent","state":"queued|running|done|failed|stopped"}],"rejected":[{"option":"...","why":"..."}],"findings":[{"text":"...","status":"hypothesis|observed|verified|refuted","evidence":"file, command or source"}],"next":["..."],"stopped":"reason","goal":{"objective":"what to find","better":"lower","known":22.0351}}
+{"type":"brief","title":"short project name","problem":"given, sought, difficulty","measure":"metric, data, program, direction","scoreName":"exact name in the score file","baseline":"initial, current and known results with sources","budget":"limits","data":["..."],"approaches":[{"name":"...","why":"question","by":"agent","state":"queued|running|done|failed|stopped"}],"rejected":[{"option":"...","why":"..."}],"findings":[{"text":"...","status":"hypothesis|observed|verified|refuted","evidence":"file, command or source"}],"next":["..."],"stopped":"reason","goal":{"objective":"what to find","better":"lower","known":22.0351}}
 \`\`\`
 Only "problem" is required. Give the work a two to four word title. Describe the inputs, what to find and why it is hard in plain words without a score. Keep it stable unless the request changes. "problem", "measure" and "baseline" allow ${BLOCK_LIMITS.prose} characters each, other text ${BLOCK_LIMITS.text}.
-Replace the whole brief when the work changes. A missing row shows as "pending". Include what changed, why and any reason for stopping. For work without a score, omit "measure" and give findings with evidence.
+Replace the whole brief when the work changes. A missing row shows as "pending". Include what changed, why and any reason for stopping. For scored work, use the exact "scoreName" as "name" on the baseline and its attempts. Change the name when the evaluation data, split or rules change. For work without a score, omit "measure" and "scoreName" and give findings with evidence.
 The Board plots the score file automatically. For optional charts, tables, images and layouts see roguescientist help blocks. Use measured data only, never invent a figure.
 
 ## Goal

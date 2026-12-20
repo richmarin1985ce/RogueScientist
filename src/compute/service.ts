@@ -4,7 +4,10 @@ import {
 } from "node:fs"
 import { join, sep } from "node:path"
 import { Store } from "../store/db"
-import { beyondCores, localRoom, managerOf, overRefusal, refusal, shareJob, standing } from "./share"
+import { latestBrief } from "../core/blocks"
+import { buildIdentity } from "../core/pin"
+import pkg from "../../package.json"
+import { beyondCores, localCapacity, managerOf, sharesOf, overRefusal, refusal, shareJob, standing } from "./share"
 import { rogueScientistHome } from "../store/paths"
 import { trialDecision } from "./trial"
 import { programMissing, scriptNotSent } from "./before-job"
@@ -16,6 +19,8 @@ import { KAGGLE_INPUT_BYTES } from "./kaggle"
 import { atomically, childPath, failure, readState, records, requestStop, spawnWorker, stateId, workerAlive, writeState } from "./state"
 import type { HfApproval, ComputeArtifact, ComputeJob, ComputeRequest, ComputeResource, ComputeRuntime, StoppedBy } from "./types"
 
+// All submissions in a batch come from the same running code.
+let admittingBuild: ComputeJob["build"]
 const newId = (kind: string) => `${kind}-${randomUUID().replaceAll("-", "").slice(0, 16)}`
 export const activeJob = (job: ComputeJob) => job.status === "queued" || job.status === "running"
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex")
@@ -423,6 +428,7 @@ export class ComputeService {
       if (typeof spec.trial.baseline !== "string" || !spec.trial.baseline.trim()) throw new Error('A decision file names the completed baseline job its attempt is compared with ("baseline": "job-..."), and this one names none. The baseline run itself has no decision file: start it without --decision. Nothing was started.')
       decision = trialDecision(spec.trial, project, this.job(spec.trial.baseline), machine!)
     }
+    const build = admittingBuild ??= buildIdentity(pkg.version)
     const requestedEnd = spec.maxMinutes === undefined ? undefined : expiration(spec.maxMinutes)
     // Data that Kaggle holds already (a competition's own files, a dataset) is attached there, not sent from here:
     // the person's point, 2026-12-07: a Kaggle competition has its data in Kaggle's environment already.
@@ -448,20 +454,37 @@ export class ComputeService {
       // Admission and publishing the queued job share one lock. A second CLI or a later
       // member of a batch must see this reservation and the current grant.
       const sessionId = process.env.ROGUESCIENTIST_SESSION_ID ?? spec.sessionId
-      if (sessionId) {
+      if (sessionId || runtimeId === "local") {
         const store = new Store()
         try {
           const ended = overRefusal(store, sessionId)
           if (ended) throw new Error(ended)
           const { held, leads, manages } = standing(store, sessionId)
           if (manages || (leads && managerOf(store, leads))) throw new Error("A research path must submit this job under its compute grant. Nothing was started.")
+          if (leads) {
+            const since = store.get<{ since?: number } | null>(`kept:${leads}`, null)?.since ?? 0
+            const paths = sharesOf(store, leads)
+            if (paths.some(p => p.share.at >= since || p.status === "working" || p.status === "waiting")) {
+              throw new Error("A research path must submit this job. The baseline phase has ended. Nothing was started.")
+            }
+            if (name !== "baseline" || runtimeId !== "local" || spec.trial) {
+              throw new Error("Before research paths start, the lead can only submit a local baseline with --name baseline --runtime local. Nothing was started.")
+            }
+            if (!latestBrief(store.items(leads))) throw new Error("The lead needs its own brief before the local baseline. Nothing was started.")
+            if (this.listJobs().some(j => j.sessionId === leads && j.name === "baseline" && activeJob(j))) {
+              throw new Error("The lead already has a baseline job in progress. Nothing was started.")
+            }
+          }
           if (held) {
             const denied = refusal(held.share, runtimeId)
             if (denied) throw new Error(denied)
-            if (runtimeId === "local") {
-              const room = localRoom(store, held, this.listJobs().map(j => shareJob(j)))
-              if (room && room.running >= room.cores) throw new Error(beyondCores(held.share.path, room.cores, room.running))
-            }
+          }
+          if (runtimeId === "local") {
+            const jobs = this.listJobs().map(j => shareJob(j))
+            const capacity = localCapacity(store, jobs, held?.owner ?? sessionId ?? "")
+            const cores = held?.share.machines.find(m => m.id === "local")?.cores
+            if (held && cores && capacity.running >= cores) throw new Error(beyondCores(held.share.path, cores, capacity.running, capacity.outside))
+            if (capacity.running >= capacity.available) throw new Error("No local core is available for another job. Nothing was started.")
           }
         } finally { store.close() }
       }
@@ -482,7 +505,7 @@ export class ComputeService {
         if (realpathSync(outputDir) !== outputDir || !lstatSync(outputDir).isDirectory() || readdirSync(outputDir).length) throw new Error(`The directory of this operation id (${outputDir}) holds files and no job is on record for it. Look at it before starting the job again. Nothing was started.`)
       } else mkdirSync(outputDir, { mode: 0o700 })
       const job: ComputeJob = {
-        id, sessionId, ...(decision ? {decision} : {}), ...(hf ? {hf} : {}), ...(spec.needs === "gpu" ? { needs: "gpu" as const } : {}), ...kaggle, provider: runtime?.provider ?? runtimeId, runtimeId, project, name: name?.trim() || argv[0]!,
+        id, sessionId, build, ...(decision ? {decision} : {}), ...(hf ? {hf} : {}), ...(spec.needs === "gpu" ? { needs: "gpu" as const } : {}), ...kaggle, provider: runtime?.provider ?? runtimeId, runtimeId, project, name: name?.trim() || argv[0]!,
         ...(operation ? { operationId: operation.key, requestDigest: operation.digest } : {}),
         ...(spec.batch ? { batch: spec.batch } : {}),
         argv, inputs, outputs, status: "queued", createdAt: Date.now(),

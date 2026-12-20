@@ -19,6 +19,8 @@ const { AgentsPane, atWork, atWorkText, harness, harnessLines, headline, jobTail
 const { Inbox } = await import("../src/ui/overlays/inbox")
 const { TabBar } = await import("../src/ui/workspace-view")
 const { stepLine } = await import("../src/ui/other-panes")
+const { OthersPane } = await import("../src/ui/others-pane")
+const { Bus } = await import("../src/core/bus")
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 const open: Array<{ renderer: { destroy(): void } }> = []
@@ -287,6 +289,29 @@ function fakeApp(w: World) {
   }
   return { app, calls }
 }
+
+test("Sub agents on a restored, idle conversation updates when provider discovery finishes", async () => {
+  const now = Date.now()
+  const { app } = fakeApp({ now, records: [record("lead", now)] })
+  const choices: { id: string; name: string }[] = []
+  const bus = new Bus()
+  Object.assign(app.lab, { bus, discovering: true, modelChoices: () => choices, limits: new Map() })
+  const t = await draw(<AppContext.Provider value={app}>
+    <OthersPane paneId="others" sessionId="lead" width={64} height={12} />
+  </AppContext.Provider>, 64, 12)
+  const first = t.text()
+  await t.press(() => {
+    choices.push({ id: "codex-cli", name: "GPT via Codex" })
+    app.lab.discovering = false
+    bus.emit("providers")
+  })
+  expect(t.text()).toContain("GPT")
+  expect(first).toContain("Checking model providers")
+  expect(t.text()).not.toContain("Checking model providers")
+  await t.press(() => { choices.pop(); bus.emit("providers") })
+  expect(t.text()).not.toContain("GPT")
+  expect(t.text()).toContain("No model available")
+})
 
 describe("the Agents pane on screen", () => {
   async function pane(width: number, height: number, w = busyHarness(Date.now())) {

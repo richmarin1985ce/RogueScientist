@@ -15,7 +15,7 @@
  * found, and what the person typed start turns too. And a turn that logged no attempt (the agent looked at training
  * that runs in the background) is not a turn without improvement: it is counted apart.
  */
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { saysClosed, type Lab } from "../core/lab"
 import { type LiveSession, type TurnEnd } from "../core/session-types"
@@ -24,10 +24,12 @@ import type { AttentionKind } from "../core/types"
 import { stretchSince } from "../core/stretch"
 import { OWN_START, SCORE_FILE, MANAGER_TITLE } from "../core/name"
 import { BROUGHT_IN, SAID_CANNOT, SAID_FINISHED, TURN_BEGINS } from "../core/handoff"
-import { beats, noiseOf } from "./score"
+import { beats, breaksOf, noiseOf, type ScoreRead, type ScoreRow } from "./score"
 import { latestBrief } from "../core/blocks"
 import { clockAt, precise, preciseAll, span } from "../core/format"
 import { ComputeService } from "../compute/service"
+import { verifiedScores } from "../research/evidence"
+import { completeCoverage } from "../research/verification-status"
 import { readsMachines } from "../compute/share"
 import { judgeFor, judged, judgedHolds, readScoreFile, scoreMark, type Judged } from "./judge"
 import { rowHash } from "./row-identity"
@@ -272,6 +274,47 @@ export function keepText(k: Kept, score?: ReturnType<typeof bestScore>): string 
   return `${KEEP_OPENING}: your turn ended, and ${k.objective ? "the goal is open" : "you are kept at work"}${endless(k.until) ? ", with no time limit" : ` until ${clockAt(k.until)}`}.${note} ${ask}`
 }
 
+/** A job mentioned as evidence must identify completed work in this project.
+ * Rows without a job remain valid for experiments measured outside the scheduler. */
+function supported(cwd: string, row: ScoreRow): boolean {
+  const job = row.row.job
+  if (job === undefined) return true
+  if (typeof job !== "string" || !job.trim()) return false
+  try {
+    const service = new ComputeService(), record = service.job(job)
+    if (record.id !== job || record.status !== "completed" || realpathSync(cwd) !== realpathSync(record.project)) return false
+    const { verification, stale } = verifiedScores(service, record)
+    if (stale) return false
+    if (!verification) return true
+    return verification.score === row.score && completeCoverage(verification.coverage)
+  } catch { return false }
+}
+
+/** While a new goal awaits its brief, keep the first new measurement made by
+ * the lead, even when a later row changes which measure the Board displays. */
+export function targetMeasure(target: Target, read: ScoreRead): string | undefined {
+  if (target.scoreName || target.afterRow === undefined) return target.scoreName
+  const after = target.afterRow
+  return read.rows.find(r => r.n > after && !r.outside && !r.row.path && r.of && Number.isFinite(r.score) &&
+    (!r.out || r.out.by === "measure"))?.of
+}
+
+/** Keep the exploratory best on the Board. A target uses the best eligible own result. */
+function goalRow(cwd: string, target: Target, read?: ScoreRead): ScoreRow | undefined {
+  if (!read?.goal || !read.own) return
+  const name = targetMeasure(target, read)
+  if (name && name !== read.name) return
+  const eligible = (r: ScoreRow) => !r.out && !r.outside && Number.isFinite(r.score) &&
+    r.n > (target.afterRow ?? 0) && (!name || r.of === name) && !breaksOf(r.row)
+  if (eligible(read.own) && supported(cwd, read.own)) return read.own
+  let best: ScoreRow | undefined
+  for (const r of read.rows) {
+    if (!eligible(r) || (best && !beats(r.score, best.score, read.goal))) continue
+    if (supported(cwd, r)) best = r
+  }
+  return best
+}
+
 /**
  * Whether the score a person named to stop at is reached, and by which row: the best that was made here. Where a
  * judge is set for the directory (src/board/judge.ts), `judge` says whether it printed the same number for that
@@ -281,7 +324,7 @@ export function keepText(k: Kept, score?: ReturnType<typeof bestScore>): string 
  * begins there. Undefined where the score is not reached.
  */
 export function targetMet(cwd: string, target: Target): { score: number; goal: "min" | "max"; n: number; judge?: boolean } | undefined {
-  const read = readScoreFile(cwd), row = read?.own
+  const read = readScoreFile(cwd), row = goalRow(cwd, target, read)
   if (!read?.goal || !row || !reached(target, row.score, read.goal)) return undefined
   const setting = judgeFor(cwd), met = { score: row.score, goal: read.goal, n: row.n }
   if (!setting) return met
@@ -300,7 +343,7 @@ export function targetMet(cwd: string, target: Target): { score: number; goal: "
  * tells it why the goal is still open.
  */
 export function judgeShort(cwd: string, target: Target, j: Judged | undefined): string | undefined {
-  const read = readScoreFile(cwd), row = read?.own
+  const read = readScoreFile(cwd), row = goalRow(cwd, target, read)
   if (!j || !read?.goal || !row || j.same !== true || j.value === undefined || j.n !== row.n || j.hash !== rowHash(row.row)) return undefined
   if (!reached(target, row.score, read.goal) || reached(target, j.value, read.goal)) return undefined
   return `The judge printed ${j.text} for row ${precise(j.n)}, which says ${precise(row.score)}. The judge's number is the one that counts, and it is not ${targetText(target, read.goal)}: the goal is still open.`
@@ -375,6 +418,15 @@ export function goalCommand(keeper: Keeper | undefined, lab: Lab, id: string, ar
     return {}
   }
   if (GOAL_CLEAR.test(text)) { if (k) keeper.stop(id, "you ended it", undefined, "person"); else lab.addNotice(id, "info", "No goal is set."); return {} }
+  if (text.toLowerCase() === "resume") {
+    if (k) return { error: "This conversation already has an active goal." }
+    const prior = lab.store.get<KeptSaved | null>(`stopped-goal:${id}`, null)
+    if (!prior?.objective) return { error: "There is no stopped goal to resume. Set a goal with /goal." }
+    if (prior.until <= now || (prior.turns !== undefined && prior.turns <= 0)) return { error: "The previous goal has no time or turns left. Set a fresh goal with /goal." }
+    const goal = { objective: prior.objective, target: prior.target, known: prior.known, turns: prior.turns ?? Infinity, until: prior.until }
+    const refused = keeper.start(id, { turns: goal.turns, until: prior.until }, now, goal)
+    return refused ? { error: refused } : { set: { objective: goal.objective, turns: goal.turns, target: goal.target, timed: !endless(prior.until) } }
+  }
   const goal = parseGoal(text)
   if (!goal) return { error: "Write what should be reached after /goal, for example: /goal get the score below 805 in 30m" }
   const until = goal.until ? untilOf(goal.until, now, goal.tomorrow) : undefined
@@ -463,12 +515,34 @@ export class Keeper {
     this.onChange?.()
   }
 
+  /** A numeric goal can be set before its first brief. Save the measurement
+   * together with the goal, including when it is taken up after a restart. */
+  bindMeasure(id: string, name: string) {
+    const target = kept.get(id)?.target
+    if (!target || target.scoreName || !name) return
+    target.scoreName = name
+    this.save(id)
+  }
+
   /** Begin keeping a conversation working. When it is idle and has been given work before, it is asked to go on now. */
   start(id: string, limits: { minutes?: number; turns: number; /** When the time the person named is up, where they named a time of day or a time counted from their message. */ until?: number }, now = Date.now(), goal?: { objective: string; target?: Target; known?: number; /** The agent set it, in its brief. */ byAgent?: boolean; /** Its next turn is begun by something else now (a request of its own that is being answered). */ quiet?: boolean }): string | undefined {
     const s = this.lab.session(id)
     if (!s) return "That conversation is not open."
     if (s.record.parentId || s.record.runId) return "A helper and a step of a collaboration are run by what asked for them."
-    const score = bestScore(s.record.cwd)
+    const rows = scoreRows(s.record.cwd)
+    const brief = latestBrief([...s.history, ...s.items])?.brief
+    const read = readScoreFile(s.record.cwd)
+    const name = goal?.byAgent ? brief?.scoreName ?? (brief?.measure === read?.name ? read?.name : undefined) : undefined
+    // A person's new goal can precede its brief. Never infer a unit from the
+    // magnitude of a score, or from the wording of a person's request.
+    if (goal?.target && !goal.target.scoreName && goal.target.afterRow === undefined &&
+        (name || read?.name || this.lab.spaceOf(s) === "laboratory")) {
+      const scope = name ? { scoreName: name } : { afterRow: rows ?? 0 }
+      goal = { ...goal, target: { ...goal.target, ...scope } }
+    }
+    const foreign = (goal?.target?.scoreName && goal.target.scoreName !== read?.name) ||
+      (goal?.target?.afterRow !== undefined && goal.target.afterRow >= (rows ?? 0))
+    const score = foreign ? undefined : bestScore(s.record.cwd)
     // a row the judge has not confirmed has reached nothing yet: the goal begins, and the judge is asked at the turn's end
     const met = goal?.target ? targetMet(s.record.cwd, goal.target) : undefined
     if (met && met.judge !== false) return `That is reached already: the best score is ${precise(met.score)}. Name a score that is still ahead.`
@@ -478,11 +552,11 @@ export class Keeper {
     // 12 minutes and asked a fresh mind for it (a live run, 2026-12-09).
     const before = goal ? kept.get(id) : undefined, same = before?.objective ? before : undefined
     this.clear(id)
-    const rows = scoreRows(s.record.cwd)
     const k: Kept = { ...(goal ? { objective: goal.objective, ...(goal.target ? { target: goal.target } : {}), ...(goal.known !== undefined ? { known: goal.known } : {}), ...(goal.byAgent ? { byAgent: true } : {}) } : {}), since: same?.since ?? now, until: limits.until ?? (limits.minutes && Number.isFinite(limits.minutes) ? now + limits.minutes * 60_000 : NO_END), turns: limits.turns, limited: Number.isFinite(limits.turns), asked: 0, best: score?.best, goal: score?.goal, still: 0, failed: 0, idle: 0, cut: 0, rows, first: same?.first ?? score?.best, rows0: same?.rows0 ?? rows, ...(() => { const h = same ? same.rows0h : scoreMark(s.record.cwd, rows ?? 0); return h ? { rows0h: h } : {} })(),
       // the best result known of others is a fact about the problem, and stays where the new words name none
       ...(goal?.known === undefined && same?.known !== undefined ? { known: same.known } : {}) }
     kept.set(id, k)
+    try { this.lab.store.set(`stopped-goal:${id}`, null) } catch { /* the active goal is authoritative */ }
     this.save(id)
     const plateau = this.agentLeads ? "How it goes on is the agent's to decide each time: alone, with several attempts at once, or with sub agents on research paths of their own."
       : this.second ? `When the score stands still for ${KEEP_OPINION} turns Rogue Scientist asks another model for ideas, after ${KEEP_HANDS} that model has a turn at the work itself, and after ${KEEP_STALL} Rogue Scientist stops asking.` : `It ends sooner when ${KEEP_STALL} turns in a row bring no better score.`
@@ -614,8 +688,15 @@ export class Keeper {
   stop(id: string, why: string, inbox?: AttentionKind, how: GoalEnd = "ended") {
     const k = kept.get(id)
     if (!k) return
-    this.clear(id)
     const s = this.lab.session(id)
+    try {
+      const brief = s && latestBrief([...s.history, ...s.items])?.brief.goal
+      if (brief) this.lab.store.set(`goal-brief:${id}`, JSON.stringify(brief))
+      if (how === "person" && k.objective) this.lab.store.set(`stopped-goal:${id}`, {
+        objective: k.objective, until: k.until, turns: k.limited ? k.turns : undefined, target: k.target, known: k.known,
+      })
+    } catch { /* stopping must also work if persistence fails */ }
+    this.clear(id)
     const account = s ? accountOf(k, stretchSince(s.items, k.since, s.record.cwd), bestScore(s.record.cwd), scoreRows(s.record.cwd)) : ""
     const said = `${ENDED}${why}. It was asked to go on ${k.asked === 1 ? "once" : `${precise(k.asked)} times`} in ${span(Date.now() - k.since)}${account ? `: ${account}` : ""}.`
     this.lab.addNotice(id, "info", said)

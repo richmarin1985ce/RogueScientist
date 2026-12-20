@@ -61,7 +61,7 @@ export interface ScoreRow {
 }
 /** A score file as every part of Rogue Scientist reads it: the board, the judge, the memory of a directory, keeping an agent working. */
 export interface ScoreRead {
-  /** Which way is better and the baseline: what the last row that says so says. The name: what the last row with a number calls it, which is the measure the file has now. */
+  /** The active measure's direction and baseline, as declared by the lead. The name: what the last row with a number calls it, which is the measure the file has now. */
   goal?: "min" | "max"; baseline?: number; name?: string
   /**
    * The difference below which two scores cannot be told apart, for the measure the file has now: what the first
@@ -134,6 +134,7 @@ export function measureSteps(column = "score"): (row: Record<string, unknown>) =
     const own = typeof row.name === "string" && row.name.trim() ? row.name.trim() : undefined
     if (typeof row[column] !== "number" || !own) return measure
     const path = typeof row.path === "string" && !!row.path.trim()
+    if (row.origin === "outside") return measure ??= own
     if (!path) { measure = own; led = true } else if (!led) measure = own
     return measure
   }
@@ -161,6 +162,9 @@ export function readScore(rows: Iterable<{ n: number; row: Record<string, unknow
   // among them (a live run of Squares, 2026-12-10).
   let measure: string | undefined
   const step = measureSteps(column)
+  // Keep the lead's declarations with their measure, even across a switch away and back.
+  const settings = new Map<string, { goal?: "min" | "max"; baseline?: number }>()
+  let hasLead = false
   // The noise each measure was said to have, by its name ("" where no name was said yet), and the row that said
   // it: one that was taken back says nothing. A row with no score says the noise of the measure there is then,
   // or of one it names that a row with a score has named before.
@@ -183,15 +187,25 @@ export function readScore(rows: Iterable<{ n: number; row: Record<string, unknow
     }
     // a row is of the measure it names itself, where a number was given that name; otherwise of the measure there is
     const of = own && named.has(own) ? own : measure
-    // Nor does a number of another measure than the file has after it, which is the row of a path under a name of
-    // its own (measureSteps): its "goal":"min" turned the accuracies of the one that leads round, and the worst of
-    // them was the best (the same review). A row with no number says the way and the baseline as before.
-    if (!silent && (typeof v !== "number" || !of || of === measure)) {
-      if (row.goal === "min" || row.goal === "max") goal = row.goal
-      if (typeof row.baseline === "number" && Number.isFinite(row.baseline)) baseline = row.baseline
-    } else if (row.goal === "min" || row.goal === "max") saidAnyway = row.goal
-    if (!silent && own) name = own
-    if (typeof row.noise === "number" && Number.isFinite(row.noise) && row.noise >= 0) noised.push({ n, of: of ?? "", noise: row.noise, own: typeof v === "number" })
+    const path = typeof row.path === "string" && !!row.path.trim()
+    const imported = row.origin === "outside"
+    const lead = !silent && !path && !imported
+    if (lead && typeof v === "number") hasLead = true
+    // A path can supply the first measurement in a ledger of its own. In a shared
+    // ledger its result still competes, but it cannot redefine the lead's scale.
+    const same = !own || !measure || own === measure
+    if (!silent && same && (lead || !hasLead)) {
+      const key = measure ?? ""
+      const prior = settings.get(key) ?? {}
+      if (row.goal === "min" || row.goal === "max") {
+        if (lead || !prior.goal) prior.goal = row.goal
+        goal = prior.goal
+      }
+      if (typeof row.baseline === "number" && Number.isFinite(row.baseline) && !imported && (lead || prior.baseline === undefined)) prior.baseline = row.baseline
+      settings.set(key, prior)
+      if (own) name = own
+    } else if (back.has(n) && (row.goal === "min" || row.goal === "max")) saidAnyway = row.goal
+    if (!silent && !imported && (!path || !hasLead || typeof v === "number") && typeof row.noise === "number" && Number.isFinite(row.noise) && row.noise >= 0) noised.push({ n, of: of ?? "", noise: row.noise, own: typeof v === "number" })
     if (typeof v === "number") { tried.push({ n, score: v, row, ...(of ? { of } : {}) }) }
     // An attempt that ended without a score is still an attempt: an agent wrote such a row with a note and no
     // "score" at all (806 of 1,000 packings accepted, so nothing to count), and the list then said "1 tried".
@@ -213,7 +227,9 @@ export function readScore(rows: Iterable<{ n: number; row: Record<string, unknow
       else if (column === "score" && !t.none && measure && t.of && t.of !== measure) t.out = { by: "measure", why: t.of }
     }
   }
-  goal = o.goal ?? goal ?? saidAnyway
+  const active = settings.get(measure ?? "")
+  baseline = active?.baseline ?? (named.size <= 1 ? settings.get("")?.baseline : undefined)
+  goal = o.goal ?? active?.goal ?? goal ?? saidAnyway
   let best: ScoreRow | undefined, own: ScoreRow | undefined
   if (goal) for (const t of tried) if (!t.out && Number.isFinite(t.score)) {
     if (!best || beats(t.score, best.score, goal)) best = t

@@ -46,6 +46,7 @@ export function toolEnv(): Record<string, string> {
   if (typeof custom === "string") delete env[custom.trim()]
   if (env.ROGUESCIENTIST_EMBED_KEY || typeof custom === "string") env.ROGUESCIENTIST_EMBED_CACHE_ONLY = "1"
   delete env.ROGUESCIENTIST_EMBED_KEY
+  delete env.ROGUESCIENTIST_TOOL_DEADLINE_MS // a detached worker has its own lifetime
   for (const k of Object.keys(env)) if (CREDENTIAL_ENV.test(k)) delete env[k]
   return env
 }

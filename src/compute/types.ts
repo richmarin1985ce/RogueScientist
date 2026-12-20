@@ -123,6 +123,8 @@ export type StoppedBy = "goal" | "agent" | "person" | "quit" | "time" | "machine
 export const STOPPED_BY: readonly StoppedBy[] = ["goal", "agent", "person", "quit", "time", "machine"]
 
 export interface ComputeJob {
+  /** The code that admitted this job. Older records may not have a build. */
+  build?: { version: string; code: string; pinned: boolean; revision?: string }
   sessionId?: string
   /** The name its submission was given, and a digest of what was asked: a second submission under that name is this job, or is refused when it asks for something else. */
   operationId?: string

@@ -123,6 +123,18 @@ export function stillReached(l: Limits | undefined, now: number): boolean {
   return !full.length || full.some(w => w.resetsAt! > now)
 }
 
+/** A historical refusal remains visible. Only a reset in the future is a
+ * reason to exclude an agent from paths, management or review. Every exhausted
+ * window must have reset before that provider is available again. */
+export function heldUntil(l: Limits | undefined, now: number): number | undefined {
+  if (!l?.reached) return
+  let back: number | undefined
+  for (const w of l.windows) {
+    if (w.usedPercent >= 100 && w.resetsAt !== undefined && w.resetsAt > now) back = Math.max(back ?? 0, w.resetsAt)
+  }
+  return back
+}
+
 /** Whether a limit that holds named a time at which it passes. */
 export const namedATime = (l: Limits, now: number) => l.windows.some(w => w.usedPercent >= 100 && w.resetsAt !== undefined && w.resetsAt > now)
 

@@ -19,7 +19,7 @@ import { Feed, type SourceData } from "../board/feed"
 import { SMALL_PICTURE, boardFacts, type BoardFacts } from "../board/seen"
 import { boardText } from "./board-text"
 import { boardDir } from "../store/paths"
-import { disprovedIn, judged, judgedLine, readScoreFile } from "../board/judge"
+import { disprovedIn, judged, judgedHolds, judgedLine, readScoreFile } from "../board/judge"
 import { linesOf } from "../board/lines"
 import { linePaths } from "../collab/lines"
 import { directionsFor } from "../collab/directions"
@@ -790,7 +790,7 @@ function BoardBody({ sessionId, width, height, briefRows }: { sessionId: string;
   const data = dataOf
   // Keep the last verdict visible while the attempt it refers to is still in the score file.
   const lastJudged = cwd && board.panels.some(p => p.type === "score" && p.source === SCORE_FILE) ? judged.get(cwd) : undefined
-  const verdict = lastJudged && data(SCORE_FILE).runs.some(({ table }) => {
+  const verdict = lastJudged && cwd && (lastJudged.failed || judgedHolds(cwd, lastJudged)) && data(SCORE_FILE).runs.some(({ table }) => {
     const index = table.lines?.indexOf(lastJudged.n) ?? lastJudged.n - 1
     const extremes = table.stats?.get("score")
     const row = table.rows[index] ?? [...(extremes?.lows ?? []), ...(extremes?.highs ?? [])].find(e => e.at === lastJudged.n)?.row

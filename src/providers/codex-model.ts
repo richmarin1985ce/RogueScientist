@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { promisify } from "node:util"
 import { effortFor, type Effort, type Provider } from "../core/types"
 import { detectLocalLogin, localClientPath, localClientSearchPath } from "../discovery/local-login"
@@ -105,7 +105,10 @@ function codexSettings(file: string, effort?: Effort): string[] {
   const features = ["apps", "plugins", "multi_agent", "multi_agent_v2", "shell_tool", "unified_exec", "apply_patch_freeform",
     "view_image", "image_generation", "memories", "hooks", "shell_snapshot", "sleep_tool", "default_mode_request_user_input",
     "send_message_to_user_async", "code_mode", "code_mode_only", "js_repl", "goals"]
-  return ['model_provider="openai"', `model_catalog_json=${JSON.stringify(file)}`, 'forced_login_method="chatgpt"', 'approval_policy="never"',
+  // Even an ephemeral thread initializes SQLite. Use the private call directory
+  // for its state and logs so a read-only Codex profile can supply the login.
+  const state = JSON.stringify(dirname(file))
+  return [`sqlite_home=${state}`, `log_dir=${state}`, 'model_provider="openai"', `model_catalog_json=${JSON.stringify(file)}`, 'forced_login_method="chatgpt"', 'approval_policy="never"',
     'web_search="disabled"', ...(effort ? [`model_reasoning_effort="${effort}"`] : []), "tools.update_plan.enabled=false", "tools.experimental_request_user_input.enabled=false",
     "skills.include_instructions=false", "project_doc_max_bytes=0", "include_apps_instructions=false",
     "include_collaboration_mode_instructions=false", "include_permissions_instructions=false", "include_environment_context=false",
@@ -239,10 +242,21 @@ export function codexReplyOf(texts: string[], tools: CompletionRequest["tools"])
  * paths and the one that leads ended as "failed" within a minute and nothing said that GPT was out until that time
  * (a live run, 2026-12-08). A time that cannot be read leaves the limit without one.
  */
-export function codexUsageLimit(failure: string): { resetsAt?: number } | undefined {
+export function codexUsageLimit(failure: string, now = Date.now()): { resetsAt?: number } | undefined {
   if (!/\bhit your usage limit\b|\busage limit (?:is |was |has been )?reached\b/i.test(failure)) return undefined
   const m = /\btry again at ([A-Z][a-z]{2,8}) (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? (\d{1,2}):(\d{2}) ?([AP]M)?/i.exec(failure)
-  if (!m) return {}
+  if (!m) {
+    // Without a date Codex is quoting the next local wall-clock time. Advancing
+    // the calendar day also handles month boundaries and daylight saving time.
+    const clock = /\btry again at (\d{1,2}):([0-5]\d)(?:\s*([ap]m))?(?=[.!?,]?\s*$)/i.exec(failure.trim())
+    if (!clock) return {}
+    const hour = Number(clock[1]), ampm = clock[3]?.toLowerCase()
+    if (ampm ? hour < 1 || hour > 12 : hour > 23) return {}
+    const time = new Date(now)
+    time.setHours(ampm ? hour % 12 + (ampm === "pm" ? 12 : 0) : hour, Number(clock[2]), 0, 0)
+    if (time.getTime() <= now) time.setDate(time.getDate() + 1)
+    return { resetsAt: time.getTime() }
+  }
   const at = Date.parse(`${m[1]} ${m[2]}, ${m[3]} ${m[4]}:${m[5]}${m[6] ? ` ${m[6].toUpperCase()}` : ""}`)
   return Number.isFinite(at) ? { resetsAt: at } : {}
 }

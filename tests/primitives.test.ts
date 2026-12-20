@@ -152,6 +152,13 @@ test("CLI replies unwrap only an unambiguous extra arguments object, before perm
   const inner = { command: "printf hello" }
   const wrapped = { arguments: JSON.stringify(inner) }
   expect(decode(wrapped)).toEqual(inner)
+  const repeated = { tool: "run_command", ...wrapped }
+  expect(decode(repeated)).toEqual(inner)
+  expect(decode(JSON.stringify(repeated))).toEqual(inner)
+  for (const bad of [{ ...repeated, tool: "read_file" }, { ...repeated, command: "pwd" },
+    { ...repeated, arguments: JSON.stringify(repeated) }, { ...repeated, arguments: "pwd" }]) {
+    expect(() => decode(bad)).toThrow(InvalidReplyFormat)
+  }
   expect(decode(JSON.stringify(wrapped))).toEqual(inner)
   expect(decode({ ...wrapped, command: "pwd" }).command).toBe("pwd")
   expect(decode(wrapped, { ...command, parameters: { properties: { arguments: { type: "string" } } } })).toEqual(wrapped)
@@ -533,3 +540,36 @@ describe("delegate_paths native tool", () => {
     })
   })
 })
+
+test("compute waits fit inside the calling shell and leave standalone waits intact", async () => {
+  const { computeWaitMs } = await import("../src/commands/compute")
+  const now = Date.now()
+  expect(computeWaitMs(600, NaN, now)).toBe(600_000)
+  expect(computeWaitMs(600, now + 120_000, now)).toBe(115_000)
+  expect(computeWaitMs(1, now + 120_000, now)).toBe(1000)
+  expect(computeWaitMs(600, now + 4500, now)).toBe(0)
+  const tool = TOOLS.find(t => t.name === "run_command")!
+  const result = await tool.run({ command: 'printf "%s" "$ROGUESCIENTIST_TOOL_DEADLINE_MS"' }, tempDir(), new AbortController().signal)
+  expect(result.ok).toBe(true)
+  expect(Number(result.output)).toBeGreaterThanOrEqual(now + 120_000)
+  expect(Number(result.output)).toBeLessThanOrEqual(Date.now() + 120_000)
+})
+
+test("a batch near its shell deadline returns live job IDs and a later wait sees both finish", async () => {
+  const cwd = tempDir("rs-batch-work-"), home = tempDir("rs-batch-home-")
+  const cli = async (deadline: string, ...args: string[]) => {
+    const env = { ...process.env, ROGUESCIENTIST_HOME: home, ROGUESCIENTIST_TOOL_DEADLINE_MS: deadline }
+    const child = Bun.spawn([join(import.meta.dir, "../bin/roguescientist"), "compute", ...args], { cwd, env, stdout: "pipe", stderr: "pipe" })
+    const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+    if (!out) throw new Error(err)
+    return { code, data: JSON.parse(out) }
+  }
+  const batch = await cli(String(Date.now() + 4500), "batch", "--json", "--runtime", "local", "--vary", "n=1,2",
+    "--", process.execPath, "-e", "await Bun.sleep(1200)", "{n}")
+  expect(batch.code).toBe(3)
+  const ids = batch.data.experiments.map((job: { id: string }) => job.id)
+  expect(new Set(ids).size).toBe(2)
+  const done = await cli("", "wait", "--json", "--seconds", "8", ...ids)
+  expect(done.code).toBe(0)
+  expect(done.data.map((job: { status: string }) => job.status)).toEqual(["completed", "completed"])
+}, 15000)

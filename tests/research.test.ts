@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createHash } from "node:crypto"
+import { targetMet } from "../src/board/keep"
+import { appendScoreRow } from "../src/board/score-write"
 import { scoreForRun } from "../src/research/score-goal"
 import { ComputeService } from "../src/compute/service"
 import { AMBIGUOUS_CHECK, evidence, verifyRun } from "../src/research/evidence"
@@ -199,3 +201,37 @@ test("approval binds immutable file bytes, one destination and one provider rece
   expect(scoreSaid(sent, { status: "PENDING" })).toBeUndefined(); expect(scoreSaid(sent, null)).toBeUndefined()
   expect(APPROVAL).toContain('Inbox under "Needs you"'); expect(APPROVAL).not.toContain("Research library")
 })
+
+test("conflicting checks of the same subject do not certify a partial score", async () => {
+  const file = "values.txt"
+  const subject = await run("candidate", [], 'await Bun.write("values.txt", "0.95 0.25")', [file])
+  const metrics = [0.95, 0.6].map((score, i) => JSON.stringify({
+    subjectJob: subject.id, scoreKind: "verified_local", subjectFile: file, score,
+    coverage: { unit: "rows", accepted: i + 1, total: 2 },
+  }))
+  const checker = await run("partial and full", [".roguescientist-compute/" + subject.id + "/" + file],
+    "await Bun.write(process.env.ROGUESCIENTIST_METRICS_FILE," + JSON.stringify(metrics.join("\n")) + ")")
+  await expect(verifyRun(subject.id, checker.id)).rejects.toThrow(/multiple|ambiguous|more than one/i)
+  expect((await evidence(subject.id)).verification).toBeNull()
+}, 20000)
+
+test("a numeric goal checks the job's score, coverage and current artifact before stopping", async () => {
+  const subject = await run("candidate", [], 'await Bun.write("result.json", "[0.95,0.85]")', ["result.json"])
+  const input = ".roguescientist-compute/" + subject.id + "/result.json"
+  const check = async (accepted: number, score: number) => {
+    const metric = { subjectJob: subject.id, subjectFile: "result.json", score, scoreKind: "verified_local", coverage: { unit: "rows", accepted, total: 2 } }
+    const verifier = await run("check", [input], 'await Bun.write(process.env.ROGUESCIENTIST_METRICS_FILE,' + JSON.stringify(JSON.stringify(metric)) + ')')
+    await verifyRun(subject.id, verifier.id)
+    return scoreForRun(root, subject.createdAt, new Set([subject.id, verifier.id]))
+  }
+  const goal = { value: 0.89, way: "max" as const }
+  await appendScoreRow(root, { name: "mean", goal: "max", score: 0.95, job: subject.id })
+  expect(await check(1, 0.95)).toBeUndefined()
+  expect(targetMet(root, goal)).toBeUndefined()
+  expect(await check(2, 0.90)).toMatchObject({ score: 0.90 })
+  expect(targetMet(root, goal)).toBeUndefined()
+  await appendScoreRow(root, { name: "mean", goal: "max", score: 0.90, job: subject.id })
+  expect(targetMet(root, goal)).toMatchObject({ score: 0.90, n: 2 })
+  writeFileSync(join(subject.outputDir, "result.json"), "[1,1]")
+  expect(targetMet(root, goal)).toBeUndefined()
+}, 20000)

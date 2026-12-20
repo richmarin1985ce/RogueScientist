@@ -39,7 +39,7 @@ export const COMMANDS = {
   huggingface: { options: [], help: HUGGINGFACE_HELP },
   compute: { options: [], help: COMPUTE_HELP },
   help: { options: [], help: HELP },
-  version: { options: [], help: `roguescientist version\n\nPrints the version of Rogue Scientist.\n` },
+  version: { options: [], help: `roguescientist version\n\nPrints the version of Rogue Scientist. Use roguescientist status --json for the code fingerprint and Git revision.\n` },
 } satisfies Record<string, { options: string[]; help: string }>
 type Command = keyof typeof COMMANDS
 export const isCommand = (name: string | undefined): name is Command => name !== undefined && Object.hasOwn(COMMANDS, name)

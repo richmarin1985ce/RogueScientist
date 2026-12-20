@@ -1100,7 +1100,14 @@ export class Lab {
       const edited = editedPaths(s.items.slice(0, end + 1).filter(i => i.ts >= begun.at), [s.record.cwd, now.root])
       const changes = listingChanges(before, now, begun.at).filter(f => !edited.has(f.path))
       if (!changes.length) return
-      const item: Item = { kind: "files", id: uid("f"), ts: Date.now(), text: writtenSummary(changes), files: changes.slice(0, FILES_KEPT), ...(changes.length > FILES_KEPT ? { more: changes.length - FILES_KEPT } : {}) }
+      const detail = { files: changes.slice(0, FILES_KEPT), ...(changes.length > FILES_KEPT ? { more: changes.length - FILES_KEPT } : {}) }
+      // A snapshot of a shared tree proves a change, never which agent
+      // wrote it. Retain that observation separately from explicit edits.
+      if (s.record.parentId || this.store.sharedDuring(s.record.id, s.record.cwd, begun.at)) {
+        this.log(s, "files.observed", "roguescientist", `Shared directory changed during this turn (${changes.length} files). Writer unknown.`, detail)
+        return
+      }
+      const item: Item = { kind: "files", id: uid("f"), ts: Date.now(), text: writtenSummary(changes), ...detail }
       // Stored under the number of the entry it follows, it is read back right after that one and before anything
       // later: a turn that began meanwhile has its own entries after it.
       const at = s.items.findIndex(i => i.id === after)
@@ -1226,7 +1233,10 @@ export class Lab {
       const reply = lastAssistantText(s.items)
       // kept working, Rogue Scientist answers in the person's place, and one entry stands for the latest turn instead of one per turn
       const asksUser = !keptNow && /\?\s*$/.test(reply.trim().split("\n").pop() ?? "")
-      this.raise({ ...(keptNow ? { id: `done-${s.record.id}` } : {}), sessionId: s.record.id, kind: asksUser ? "question" : "completed", title: asksUser ? `${s.record.title} is asking` : `${s.record.title} finished`, detail: short(reply, 600) })
+      // A path can report many times. Keep its transcript, with one current
+      // completion in the Inbox. Questions and failures have their own entries.
+      const latestOnly = keptNow || (s.record.parentId && !asksUser)
+      this.raise({ ...(latestOnly ? { id: `done-${s.record.id}` } : {}), sessionId: s.record.id, kind: asksUser ? "question" : "completed", title: asksUser ? `${s.record.title} is asking` : `${s.record.title} finished`, detail: short(reply, 600) })
     }
     // whoever waits for this turn is told when it was Rogue Scientist's time limit, not a person, that stopped it
     const limit = e.reason === "cancelled" ? s.limitHit?.why : undefined

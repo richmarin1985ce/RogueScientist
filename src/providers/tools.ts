@@ -308,11 +308,14 @@ export const TOOLS: ToolSpec[] = [
       const env = toolEnv()
       if (sessionId) env.ROGUESCIENTIST_SESSION_ID = sessionId
       // inside the fence of core/sandbox.ts: writes in the project, Rogue Scientist's home, the temporary folders and the caches
+      // Nested compute commands must return the job IDs before this shell expires.
+      const timeout = 120_000
+      env.ROGUESCIENTIST_TOOL_DEADLINE_MS = String(Date.now() + timeout)
       const p = Bun.spawn(sandboxed(["/bin/sh", "-c", a.command], [cwd]), { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env, detached: true })
       let timedOut = false
       let force: ReturnType<typeof setTimeout> | undefined
       const stop = () => { killGroup(p.pid, "SIGTERM"); force ??= setTimeout(() => killGroup(p.pid, "SIGKILL"), 2000) }
-      const timer = setTimeout(() => { timedOut = true; stop() }, 120_000)
+      const timer = setTimeout(() => { timedOut = true; stop() }, timeout)
       signal.addEventListener("abort", stop, { once: true })
       // A command can leave a background child holding the pipes open (`server &`). Read until the shell
       // itself exits, allow a moment for the last output, then stop: the tool must always return.

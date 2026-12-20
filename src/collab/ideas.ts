@@ -50,7 +50,7 @@ export function addIdea(store: Store, leadId: string, idea: Idea): Idea[] {
 }
 
 /**
- * How many ideas a conversation has said since it last started an experiment, when that is more than one, as a
+ * How many ideas a conversation has said since its last managed job, when that is more than one, as a
  * sentence. A path on a light model said five ideas in nine minutes, each after reading what the others were on, and
  * ran none of them (a live run, 2026-12-08): nothing told it so. This is the count and no more; what to do with it is
  * the agent's.
@@ -60,8 +60,8 @@ export function saidNotRun(ideas: Idea[], me: string, lastExperimentAt: number |
   if (since.length < 2) return undefined
   const mins = Math.max(1, Math.round((now - since[0]!.at) / 60_000))
   return lastExperimentAt === undefined
-    ? `That is ${since.length} ideas you have said in ${mins} min, and you have started no experiment yet.`
-    : `That is ${since.length} ideas you have said since you last started an experiment, ${mins} min of them.`
+    ? `You recorded ${since.length} ideas in ${mins} min. No managed job is recorded for this path.`
+    : `You recorded ${since.length} ideas over ${mins} min after your last managed job was submitted.`
 }
 
 const ago = (ms: number) => ms < 90_000 ? "just now" : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min ago` : `${Math.floor(ms / 3_600_000)} h ${Math.round((ms % 3_600_000) / 60_000)} min ago`

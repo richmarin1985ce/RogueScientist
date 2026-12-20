@@ -51,11 +51,16 @@ function readDisproved(): Record<string, unknown> {
 }
 /** The rows of a directory's score file that its judge disproved: it printed another number than the row says. */
 export function disprovedIn(cwd: string): Disproved[] {
+  return currentDisproofs(cwd).map(({ binding, ...row }) => row)
+}
+type Disproof = Disproved & { binding?: Pick<Judged, "files" | "inputs" | "command"> }
+/** A negative verdict expires on the same input changes as a positive one. */
+function currentDisproofs(cwd: string): Disproof[] {
   const all = readDisproved(), list = Object.hasOwn(all, cwd) ? all[cwd] : undefined
   // A verdict from before row hashes were kept cannot identify the attempt it judged.
-  return Array.isArray(list) ? list.filter((d): d is Disproved => !!d && Number.isInteger(d.n) && typeof d.score === "number" && typeof d.hash === "string") : []
+  return Array.isArray(list) ? list.filter((d): d is Disproof => !!d && Number.isInteger(d.n) && typeof d.score === "number" && typeof d.hash === "string" && (!d.binding || judgedHolds(cwd, d.binding))) : []
 }
-function keepDisproved(cwd: string, list: Disproved[]) {
+function keepDisproved(cwd: string, list: Disproof[]) {
   const all = readDisproved()
   if (!list.length && !Object.hasOwn(all, cwd)) return
   if (list.length) all[cwd] = list; else delete all[cwd]
@@ -261,6 +266,67 @@ export function sameScore(judged: { value: number; text: string }, claimed: numb
 /** A file the judge's command was given, as the row names it, and what it held when the judge ran. */
 export interface JudgedFile { path: string; sha256: string }
 /**
+ * Keep fixed inputs separate from row substitutions. A person can also name
+ * inputs opened inside the evaluator, one project-relative path per line in
+ * roguescientist-judge-inputs.txt. Include that list itself in the verdict.
+ * Static paths in small text scripts are a convenience, never an assumption
+ * that arbitrary code's run-time dependencies can be inferred.
+ */
+const INPUT_LIST = "roguescientist-judge-inputs.txt"
+function judgeInputs(cwd: string, command: string): JudgedFile[] | undefined {
+  const split = splitCommand(command)
+  if ("error" in split) return
+  const inputs = new Map<string, string>()
+  const root = realpathSync(cwd)
+  function add(path: string, required = false, literal = false) {
+    if (!path || inputs.has(path)) return
+    const full = isAbsolute(path) ? path : join(root, path)
+    const st = statSync(full, { throwIfNoEntry: false })
+    if (!st?.isFile()) {
+      if (required) throw new Error("missing judge input")
+      return
+    }
+    const real = realpathSync(full), rel = relative(root, real)
+    if (!literal && (rel === ".." || rel.startsWith("../") || isAbsolute(rel))) {
+      if (required) throw new Error("judge input outside project")
+      return
+    }
+    const sha = currentDigest(real)
+    if (!sha) throw new Error("unreadable judge input")
+    inputs.set(path, sha)
+  }
+  try {
+    for (const [i, word] of split.words.entries()) {
+      if (/\{[A-Za-z_][\w.-]*\}/.test(word)) continue
+      const path = word.startsWith("-") && word.includes("=") ? word.slice(word.indexOf("=") + 1) : word
+      if (i === 0 && !path.includes("/")) continue
+      // An absolute interpreter belongs to the environment. Hash the local
+      // evaluator, data files and fixed arguments, including --file=path.
+      if (i === 0 && isAbsolute(path) && !path.startsWith(cwd + "/")) continue
+      add(path, false, true)
+      if (!inputs.has(path) || !/\.(?:[cm]?[jt]s|py|sh|bash|zsh|rb|r|jl|pl|awk)$/i.test(path)) continue
+      const full = isAbsolute(path) ? path : join(root, path)
+      if (statSync(full).size > 1024 * 1024) continue
+      const script = readFileSync(full, "utf8")
+      const literals = /(?:^|[\s"'=(,])((?:[\w.-]+\/)*[\w-][\w.-]*\.[\w-]+)(?=$|[\s"',;)])/gm
+      for (const m of script.matchAll(literals)) {
+        const file = m[1]!
+        if (!file.split("/").includes("..")) add(file)
+      }
+    }
+    const list = join(root, INPUT_LIST)
+    if (statSync(list, { throwIfNoEntry: false })) {
+      add(INPUT_LIST, true)
+      for (const line of readFileSync(list, "utf8").split("\n")) {
+        const path = line.trim()
+        if (path && !path.startsWith("#")) add(path, true)
+      }
+    }
+    return Array.from(inputs, ([path, sha256]) => ({ path, sha256 }))
+  } catch { return }
+}
+
+/**
  * The files a judge's command is given for a row: every word of the command that a blank of the row fills and that
  * names a file there, by itself or after an "=" ("--preds={preds}"). Each with what it holds now. A word that names
  * no file is a word (a model's name, a seed), and a folder is not read: what is in it is not bound. Undefined where
@@ -298,8 +364,20 @@ export function judgeFiles(cwd: string, command: string, row: Record<string, unk
  * A verdict of a judge that was given no file holds. An unchanged file is not read again (currentDigest keeps what
  * it read by the file's size and times), so this may be asked wherever a verdict is about to decide something.
  */
-export function judgedHolds(cwd: string, j: Pick<Judged, "files">): boolean {
-  return (j.files ?? []).every(f => { try { return currentDigest(isAbsolute(f.path) ? f.path : join(cwd, f.path)) === f.sha256 } catch { return false } })
+export function judgedHolds(cwd: string, j: Pick<Judged, "files" | "inputs" | "command">): boolean {
+  // An older verdict did not bind the evaluator. Recheck it once before trusting it.
+  if (!j.inputs || !Array.isArray(j.inputs)) return false
+  try {
+    const root = realpathSync(cwd)
+    for (const f of j.files ?? []) {
+      const file = realpathSync(isAbsolute(f.path) ? f.path : join(root, f.path))
+      const rel = relative(root, file)
+      if (rel === ".." || rel.startsWith("../") || isAbsolute(rel) || !statSync(file).isFile() || currentDigest(file) !== f.sha256) return false
+    }
+    // Re-resolve the command and the input list. Newly created inputs, a file
+    // replaced by a pipe and a symlink now pointing outside invalidate the check.
+    return JSON.stringify(judgeInputs(cwd, j.command)) === JSON.stringify(j.inputs)
+  } catch { return false }
 }
 
 export interface Judged {
@@ -318,6 +396,8 @@ export interface Judged {
    * scores 0.51 (a review, 2026-12-16). Left out where the command was given no file.
    */
   files?: JudgedFile[]
+  /** Fixed command inputs, evaluator and declared data, including an empty manifest. */
+  inputs?: JudgedFile[]
   /** The last lines of what it printed. */
   tail: string
 }
@@ -368,7 +448,7 @@ export async function runJudge(cwd: string, timeoutMs = 10 * 60_000, of?: number
     if (current?.setAt !== setting.setAt || current.command !== setting.command) return undefined
     const still = readScoreFile(cwd)?.rows.find(r => r.n === n)
     if (!still || rowHash(still.row) !== hash) return undefined
-    if (j.same === false) keepDisproved(cwd, [...disprovedIn(cwd).filter(d => d.n !== n || d.hash !== hash), { n, score, hash, judged: j.text }])
+    if (j.same === false) keepDisproved(cwd, [...currentDisproofs(cwd).filter(d => d.n !== n || d.hash !== hash), { n, score, hash, judged: j.text, binding: { files: j.files, inputs: j.inputs, command: j.command } }])
     judged.set(cwd, j)
     return j
   }
@@ -380,6 +460,8 @@ export async function runJudge(cwd: string, timeoutMs = 10 * 60_000, of?: number
     // what the files it is given hold, before it runs and after: a verdict is of bytes that stood still meanwhile
     const before = judgeFiles(cwd, setting.command, row)
     if (!before) return done({ ...base, ms: 0, failed: "a file the row names for it could not be read", tail: "" })
+    const inputs = judgeInputs(cwd, setting.command)
+    if (!inputs) return done({ ...base, ms: 0, failed: "a fixed or declared judge input could not be read", tail: "" })
     let timedOut = false
     let force: ReturnType<typeof setTimeout> | undefined
     const proc = Bun.spawn(sandboxed(built.argv, [cwd]), { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: toolEnv(), detached: true })
@@ -403,8 +485,11 @@ export async function runJudge(cwd: string, timeoutMs = 10 * 60_000, of?: number
     if (!number) return done({ ...base, ms, failed: "its last line holds no number", tail })
     const after = judgeFiles(cwd, setting.command, row)
     if (!after || JSON.stringify(after) !== JSON.stringify(before)) return done({ ...base, ms, failed: "a file the row names for it changed while the judge ran", tail })
+    if (JSON.stringify(judgeInputs(cwd, setting.command)) !== JSON.stringify(inputs)) {
+      return done({ ...base, ms, failed: "the evaluator or one of its inputs changed while the judge ran", tail })
+    }
     const same = sameScore(number, score)
-    return done({ ...base, ms, value: number.value, text: number.text, same, ...(before.length ? { files: before } : {}), tail })
+    return done({ ...base, ms, inputs, value: number.value, text: number.text, same, ...(before.length ? { files: before } : {}), tail })
   } catch (err) {
     return done({ ...base, ms: Date.now() - started, failed: `it could not be run: ${(err as Error).message}`, tail: "" })
   } finally { running.delete(cwd) }

@@ -34,6 +34,9 @@
  * moment it starts the job. Rogue Scientist chooses nothing here. It keeps the shares, refuses a job outside one, and says
  * the numbers when asked.
  */
+import { outsideNow } from "./direct"
+import type { SessionBusy } from "./now"
+import { availableParallelism } from "node:os"
 import type { Store } from "../store/db"
 import { clockAt } from "../core/format"
 import { pathName } from "../core/handoff"
@@ -249,20 +252,67 @@ export function refusal(share: Share, runtimeId: string): string | undefined {
 }
 
 /**
- * How many jobs a path runs on this computer against the cores it was given there, or nothing where its share names
+ * Local slots in use, including estimated shell load, against the cores given to a path. Nothing where its share names
  * no count of cores. A job takes at least one core, so no more jobs run here at once than the cores given: in a run of
  * 2026-12-19 (Santa, r16) a path given 8 cores started 12 jobs at once, was told so, and nothing held it to the 8. How
  * many threads one job runs is not known before it runs, so a job of many threads is not held here.
  */
-export function localRoom(store: Store, held: { share: Share; owner: string }, jobs: ShareJob[], now = Date.now()): { cores: number; running: number } | undefined {
+export function localRoom(store: Store, held: { share: Share; owner: string }, jobs: ShareJob[], now = Date.now()): { cores: number; running: number; outside: number } | undefined {
   const cores = held.share.machines.find(m => m.id === "local")?.cores
   if (!cores) return undefined
-  const mine = sharesNow(store, held.share.lead, jobs, [], now).paths.find(p => p.sessionId === held.owner)
-  return { cores, running: mine?.running.local ?? 0 }
+  const { running, outside } = localCapacity(store, jobs, held.owner, now)
+  return { cores, running, outside }
+}
+
+/** Local capacity belongs to this home, across projects. A running job uses a
+ * slot in its owner's grant. After expiry or a reduction it still occupies a
+ * slot until it ends. A grant replacement never counts the old grant twice. */
+export function localCapacity(store: Store, jobs: ShareJob[], owner?: string, now = Date.now(), total = availableParallelism(), starting: string[] = [], busy = outsideNow(store, now)) {
+  const grants = new Map<string, number>(), occupied = new Map<string, number>()
+  const paths = new Set([...store.running().map(r => r.id), ...starting])
+  for (const id of paths) {
+    const share = store.get<Share | null>(shareKey(id), null)
+    if (!share) continue
+    const local = standsNow(share, now).machines.find(m => m.id === "local")
+    if (local) grants.set(id, local.cores ?? 1)
+  }
+  for (const job of jobs) {
+    if (job.machine !== "local" || !["queued", "running", "disconnected"].includes(job.status)) continue
+    const id = shareOf(store, job.sessionId)?.owner ?? job.sessionId ?? ""
+    occupied.set(id, (occupied.get(id) ?? 0) + 1)
+  }
+  // Add only CPU outside managed jobs. Group descendants before rounding
+  // so a path's sub agents share the same grant. Samples estimate load,
+  // never a count of experiments or an elapsed CPU time.
+  const direct = new Map<string, number>()
+  for (const [id, use] of busy) {
+    if (!use.outside || use.outsideCores < 0.05 || !store.session(id)) continue
+    const path = shareOf(store, id)?.owner ?? id
+    direct.set(path, (direct.get(path) ?? 0) + use.outsideCores)
+  }
+  for (const [id, cores] of direct) {
+    const slots = Math.max(1, Math.round(cores))
+    occupied.set(id, (occupied.get(id) ?? 0) + slots)
+  }
+  let others = 0
+  for (const id of new Set([...grants.keys(), ...occupied.keys()])) {
+    if (id !== owner) others += Math.max(grants.get(id) ?? 0, occupied.get(id) ?? 0)
+  }
+  return { total, reserved: others, available: Math.max(0, total - others), running: occupied.get(owner ?? "") ?? 0, outside: direct.get(owner ?? "") ?? 0 }
+}
+
+/** Called under the compute coordination lock before publishing any new local grant. */
+export function checkGrant(store: Store, owner: string, machines: ShareMachine[], jobs: ShareJob[], starting: string[] = []) {
+  const local = machines.find(m => m.id === "local")
+  if (!local) return
+  const wanted = local.cores ?? 1
+  const { total, available } = localCapacity(store, jobs, owner, Date.now(), availableParallelism(), starting)
+  if (wanted > available) throw new Error(`Only ${available} of ${total} local cores are available for this path. It requested ${wanted}. The previous allocation is unchanged.`)
 }
 
 /** Why one more job of a path may not start on this computer: its jobs there already fill the cores it was given. */
-export const beyondCores = (path: string, cores: number, running: number) =>
+export const beyondCores = (path: string, cores: number, running: number, outside = 0) =>
+  outside > 0 ? `This path ("${path}") was given ${cores} local ${cores === 1 ? "core" : "cores"}. Its jobs and recent shell activity (about ${outside.toFixed(1)} cores outside jobs) fill that allocation. Nothing was started.` :
   `This path ("${path}") was given ${cores} ${cores === 1 ? "core" : "cores"} of this computer and ${running} of its jobs run here now: one more would run beyond them. Start it when one ends, or ask for more: roguescientist compute ask "what runs, how many at the same time, for about how long". Nothing was started.`
 
 /**
@@ -357,6 +407,8 @@ export interface SharesNow {
   paths: ShareUse[]
   /** Cores of this computer given to paths at work, where a number was given, and how many paths were given it with none. */
   localCores: number; localOpen: number
+  /** All projects in the same home, including jobs that outlived their grant. */
+  localReserved: number
   /** Paths at work that run nothing now though a machine was given to them. */
   idle: ShareUse[]
   /** Machines given to no path at work, of those named in `machines`. */
@@ -370,7 +422,7 @@ export interface SharesNow {
  * well compute is used matters all the more with more workers exploring many things). Nothing is moved here: the
  * one that leads reads this (roguescientist compute shares, roguescientist goal) and allots.
  */
-export function sharesNow(store: Store, leadId: string, jobs: ShareJob[], machines: string[], now = Date.now(), busy?: Map<string, { cores: number; programs: number; outsideCores: number; outside: number }>): SharesNow {
+export function sharesNow(store: Store, leadId: string, jobs: ShareJob[], machines: string[], now = Date.now(), busy: Map<string, SessionBusy> = outsideNow(store, now)): SharesNow {
   const rows = store.sessions(1_000_000), kin = new Map(rows.map(r => [r.id, r.parentId]))
   const under = (id: string | undefined, owner: string) => { for (let x = id, n = 0; x && n < 8; x = kin.get(x), n++) if (x === owner) return true; return false }
   const paths: ShareUse[] = sharesOf(store, leadId, rows, now).map(x => {
@@ -403,10 +455,11 @@ export function sharesNow(store: Store, leadId: string, jobs: ShareJob[], machin
   })
   const working = paths.filter(p => p.atWork)
   const local = working.flatMap(p => p.share.machines.filter(m => m.id === "local"))
+  const { reserved } = localCapacity(store, jobs, undefined, now, availableParallelism(), [], busy)
   const given = new Set(working.flatMap(p => p.share.machines.map(m => m.id)))
   return {
     ...(busy?.get(leadId)?.outsideCores ? { leadBusy: busy.get(leadId) } : {}),
-    paths, localCores: local.reduce((sum, m) => sum + (m.cores ?? 0), 0), localOpen: local.filter(m => !m.cores).length,
+    paths, localReserved: reserved, localCores: local.reduce((sum, m) => sum + (m.cores ?? 0), 0), localOpen: local.filter(m => !m.cores).length,
     idle: working.filter(p => p.idleMs !== undefined && p.idleMs >= 2 * 60_000),
     unallotted: machines.filter(m => !given.has(m)),
   }
@@ -437,9 +490,11 @@ export function sharesNowLines(now: SharesNow, cores: number): string[] {
   if (over.length) lines.push(`Ended, and running nothing: ${over.length > 4 ? `${over.length} paths, the latest ${over.slice(-3).map(p => p.path).join(", ")}` : over.map(p => p.path).join(", ")}.`)
   const working = now.paths.filter(p => p.atWork).length
   if (working) {
-    const over = now.localCores - cores
+    const held = Math.max(now.localReserved, now.localCores + now.localOpen)
+    const other = held - now.localCores - now.localOpen
+    const over = held - cores
     const are = (n: number) => `${n} ${n === 1 ? "is" : "are"}`
-    lines.push(`This computer has ${cores} cores: ${are(now.localCores)} given to the ${working} ${working === 1 ? "path" : "paths"} at work${now.localOpen ? `, and ${now.localOpen} more ${now.localOpen === 1 ? "path has" : "paths have"} it with no number` : ""}${over > 0 ? `, ${over} more than it has` : now.localCores < cores && !now.localOpen ? `, ${are(cores - now.localCores)} given to none` : ""}.`)
+    lines.push(`This computer has ${cores} cores: ${are(now.localCores)} given to the ${working} ${working === 1 ? "path" : "paths"} at work${now.localOpen ? `, and ${now.localOpen} more ${now.localOpen === 1 ? "path has" : "paths have"} it with no number` : ""}${other ? `, ${are(other)} held by other work` : ""}${over > 0 ? `, ${over} more than it has` : held < cores ? `, ${are(cores - held)} given to none` : ""}.`)
     if (now.unallotted.length) lines.push(`Given to no path at work: ${now.unallotted.join(", ")}.`)
   }
   return lines
