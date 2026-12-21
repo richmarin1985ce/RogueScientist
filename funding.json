@@ -1,0 +1,38 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.1.json",
+  "version": "v1.1.1",
+  "entity": {
+    "type": "individual",
+    "role": "maintainer",
+    "name": "Venkateshwar Jambula",
+    "email": "venkateshwar.jambula@gmail.com",
+    "description": "Creator and maintainer of RogueScientist, an open-source auto-research platform.",
+    "webpageUrl": {"url": "https://github.com/Venkat-RJ"}
+  },
+  "projects": [{
+    "guid": "roguescientist",
+    "name": "RogueScientist",
+    "description": "An open-source auto-research platform combining models and compute from different providers to automate research workflows.",
+    "webpageUrl": {"url": "https://github.com/Venkat-RJ/RogueScientist"},
+    "repositoryUrl": {"url": "https://github.com/Venkat-RJ/RogueScientist"},
+    "licenses": ["MIT"],
+    "tags": ["ai", "research", "automation"]
+  }],
+  "funding": {
+    "channels": [{
+      "guid": "funding-channel",
+      "type": "payment-provider",
+      "address": "https://github.com/sponsors/Venkat-RJ"
+    }],
+    "plans": [{
+      "guid": "development",
+      "status": "active",
+      "name": "RogueScientist development",
+      "description": "Proposed six-month funding need: INR 600,000.\n\n- Part-time development and provider integration: INR 300,000\n- Compute: INR 180,000\n- Testing and evaluation: INR 60,000\n- Documentation: INR 60,000\n\nGoals: harden orchestration and failure reporting; evaluate representative workflows; publish reproducible examples and results.",
+      "amount": 0,
+      "currency": "USD",
+      "frequency": "one-time",
+      "channels": ["funding-channel"]
+    }]
+  }
+}
