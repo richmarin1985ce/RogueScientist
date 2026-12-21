@@ -152,3 +152,32 @@ test("a batch of different commands, and what is not a batch", async () => {
   expect((await command("batch", "--runtime", "local", "--", "echo", "one")).err).toContain("A batch is several experiments at once")
   expect((await command("batch", "--runtime", "local", "--vary", "lr=1,2", "--", "echo", "one")).err).toContain("No {lr} stands in the command")
 }, 60_000)
+
+test("research loop: one local batch drains three variants through a single slot", async () => {
+  writeFileSync(join(project, "try.ts"), 'await Bun.sleep(80); console.log(process.argv[2])')
+  const result = await command("batch", "--runtime", "local", "--parallel", "1", "--vary", "width=1,2,3",
+    "--json", "--", process.execPath, "try.ts", "{width}")
+  expect(result.exit).toBe(0)
+  const table = JSON.parse(result.out)
+  expect(table.refused).toEqual([])
+  expect(table.experiments.map((e: ComputeJob) => e.status)).toEqual(["completed","completed","completed"])
+  const jobs = (JSON.parse((await command("jobs", "--json")).out) as ComputeJob[]).sort((a,b) => a.startedAt! - b.startedAt!)
+  expect(jobs).toHaveLength(3)
+  expect(jobs.slice(1).every((j, i) => j.startedAt! >= jobs[i]!.endedAt!)).toBe(true)
+}, 20000)
+
+test("a local queue cannot launch after timeout, reuse a busy slot or retry a revoked grant", async () => {
+  const { queuedBatch } = await import("../src/commands/compute")
+  const variants = ["a","b","c"].map(label => ({label}))
+  for (const state of ["timeout","running","disconnected","revoked"]) {
+    const launches: string[] = []
+    const result = await queuedBatch(variants,1,Date.now() + (state === "timeout" ? -10 : 1000),
+      async v => {
+        launches.push(v.label)
+        if (state === "revoked") throw Error("share expired")
+        return {id:v.label,status:"queued"} as ComputeJob
+      }, async id => ({id,status:state} as ComputeJob))
+    expect(launches).toEqual(state === "timeout" ? [] : ["a"])
+    expect(result.refused.length + result.ended.length).toBe(3)
+  }
+})

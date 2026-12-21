@@ -12,7 +12,8 @@
 import type { Store } from "../store/db"
 import { pathEndedKey, sharesOf, type PathEnded } from "../compute/share"
 import type { ScoreRead, ScoreRow } from "../board/score"
-import { precise, span } from "../core/format"
+import { findings } from "../board/findings"
+import { precise, span, tokens } from "../core/format"
 import type { HelperAsk } from "../core/handoff"
 import type { Brief, FindingStatus } from "../core/blocks"
 
@@ -50,6 +51,8 @@ export interface PathNow {
   last: number; ended?: PathEnded
   /** Its own rows in the score file: all of them, those with a score, and the best of those. */
   rows: number; scored: number; best?: number
+  findings?: string
+  inference?: { uncachedInput: number; output: number }
   /**
    * Rows of its name that cannot be told to be its own or another's, where who wrote each row was asked (`writers`
    * of pathsNow): the ledger does not know them, or another path of that name was working when they came.
@@ -112,11 +115,15 @@ export function pathsNow(store: Store, leadId: string, read: ScoreRead | undefin
     const time = store.get<PathTime | null>(pathTimeKey(x.sessionId), null)
     const ended = store.get<PathEnded | null>(pathEndedKey(x.sessionId), null)
     const { own, unsure: unplaced } = whose.get(x.sessionId) ?? { own: [], unsure: [] }, unsure = unplaced.length
+    const learned = findings(own)
+    const usage = r.usage?.spent
     const scores = own.filter(row => !row.out && !row.outside && Number.isFinite(row.score)).map(row => row.score)
     const best = scores.length && read?.goal ? (read.goal === "min" ? Math.min(...scores) : Math.max(...scores)) : undefined
     return [{
       path: x.share.path, sessionId: x.sessionId, ...(r.model ? { model: r.model } : {}), atWork: r.status === "working" || r.status === "waiting",
       started: time?.started ?? r.createdAt, ...(time?.minutes ? { minutes: time.minutes } : {}), last: r.updatedAt, ...(ended ? { ended } : {}),
+      ...(learned ? { findings: learned } : {}),
+      ...(usage ? { inference: { uncachedInput: Math.max(0, usage.input - usage.cached), output: usage.output } } : {}),
       rows: own.length, scored: scores.length, ...(best !== undefined ? { best } : {}), ...(unsure ? { unsure } : {}), reports: reportsOf(store, x.sessionId),
     }]
   })
@@ -149,7 +156,8 @@ export function pathLine(p: PathNow, now = Date.now(), since?: number): string {
   const last = p.reports.at(-1)
   const said = last ? `Reported ${p.reports.length === 1 ? "once" : `${precise(p.reports.length)} times`}, last at ${clock(last.at)}: ${head(last.text, 140)}` : "No report yet."
   const earlier = since !== undefined && p.started < since ? ", started before this goal began" : ""
-  return `${p.path}${p.model ? ` (${p.model})` : ""}${earlier}: ${stands}. ${rowsWords(p)} ${said}`
+  const cost = p.inference ? ` Used ${tokens(p.inference.uncachedInput)} uncached input and ${tokens(p.inference.output)} output tokens.` : ""
+  return `${p.path}${p.model ? ` (${p.model})` : ""}${earlier}: ${stands}. ${rowsWords(p)} ${said}${cost}${p.findings ? " " + p.findings : ""}`
 }
 
 /** What one path reported: its last report whole and those before it by how they begin, or all of them whole. */

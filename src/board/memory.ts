@@ -11,6 +11,7 @@
  */
 import { readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
+import { findings } from "./findings"
 import { SCORE_FILE } from "../core/name"
 import { outWords, outsideWords, rowLabels, type ScoreRow } from "./score"
 import { precise, preciseAll } from "../core/format"
@@ -42,7 +43,11 @@ export function triedHere(cwd: string): string | undefined {
   for (const f of names.slice(0, MOST_FILES)) {
     if (f.size > MOST_BYTES) { out.push(`- ${f.name}, last written ${day(f.mtime)}: too large to sum up here (${precise(f.size)} bytes).`); continue }
     const read = readScoreFile(cwd, f.name)
-    if (!read?.goal || !read.tried) continue
+    if (!read?.goal || !read.tried) {
+      const notes = read && f.name === SCORE_FILE && findings(read.rows)
+      if (notes) out.push(`- ${f.name}, last written ${day(f.mtime)}. ${notes}`)
+      continue
+    }
     const { goal, baseline, name } = read, top = read.best
     const rows: Tried[] = read.rows.map(r => ({ n: r.n, score: r.score, note: typeof r.row.note === "string" || typeof r.row.note === "number" ? cut(String(r.row.note)) : "", out: r.out, ...(r.outside ? { outside: r.outside } : {}), ...(r.none ? { none: true as const } : {}) }))
     const lower = goal === "min", better = (a: number, b: number) => (lower ? a < b : a > b)
@@ -73,6 +78,8 @@ export function triedHere(cwd: string): string | undefined {
     const from = detail && top && f.name === SCORE_FILE ? provenanceOf(cwd, top) : undefined
     if (from) out.push(`  Where the best came from: ${provenanceLine(from, { at: true, where: true })}.`)
     if (last.length) out.push(`  The last ${last.length === 1 ? "attempt" : "attempts"}: ${last.map(said).join("; ")}.`)
+    const reports = f.name === SCORE_FILE && findings(read.rows)
+    if (reports) out.push(`  ${reports}`)
     if (named.length) out.push(`  ${outs.length === 1 ? "A row that does not count" : "Rows that do not count"}: ${named.map(said).join("; ")}${outs.length > named.length ? `; and ${precise(outs.length - named.length)} more` : ""}.`)
     if (detail && !rows.some(r => r.note)) out.push("  No row says what it tried (there is no note in them).")
   }
@@ -96,7 +103,9 @@ export function addedByOthers(cwd: string, after: number, mine: string): { upTo:
   const upTo = read.rows.reduce((most, r) => Math.max(most, r.n), 0)
   const by = (r: ScoreRow) => typeof r.row.path === "string" && r.row.path.trim() ? r.row.path.trim() : ""
   const added = read.rows.filter(r => r.n > after && by(r) !== mine)
-  if (!added.length || !read.goal) return { upTo }
+  if (!added.length) return { upTo }
+  const reports = findings(read.rows, after, mine)
+  if (!read.goal) return { upTo, line: reports || undefined }
   const lower = read.goal === "min", better = (a: number, b: number) => (lower ? a < b : a > b)
   const bestOf = new Map<string, ScoreRow>()
   for (const r of added) { const had = bestOf.get(by(r)); if (!r.out && Number.isFinite(r.score) && (!had || better(r.score, had.score))) bestOf.set(by(r), r) }
@@ -107,7 +116,7 @@ export function addedByOthers(cwd: string, after: number, mine: string): { upTo:
   const failed = added.filter(r => (r.out && r.out.by !== "measure") || (!r.out && !r.none && !Number.isFinite(r.score))).length
   const [best, own] = preciseAll([read.best?.score, read.own?.score])
   const origin = read.best?.outside ? ` from outside. Best made here: ${own || "none yet"}` : ""
-  return { upTo, line: `Since your last compute command, ${precise(added.length)} ${added.length === 1 ? "attempt was" : "attempts were"} added to ${SCORE_FILE} by others${failed ? ` (${precise(failed)} failed or ${failed === 1 ? "does" : "do"} not count)` : ""}.${said.length ? ` The best new one of each: ${said.join("; ")}.` : ""}${read.best ? ` The best of all attempts is ${best}${origin}.` : ""}` }
+  return { upTo, line: `Since your last compute command, ${precise(added.length)} ${added.length === 1 ? "attempt was" : "attempts were"} added to ${SCORE_FILE} by others${failed ? ` (${precise(failed)} failed or ${failed === 1 ? "does" : "do"} not count)` : ""}.${said.length ? ` The best new one of each: ${said.join("; ")}.` : ""}${read.best ? ` The best of all attempts is ${best}${origin}.` : ""}${reports ? " " + reports : ""}` }
 }
 
 /**
@@ -139,7 +148,8 @@ export function pathNews(project: string, sessionId: string | undefined, opts: {
 }
 
 /** The same provenance rules apply to the lead and everyone writing to its ledger. */
-const SCORE_RULES = `Record every attempt, including worse results. Give each a short --note describing the idea and outcome. Omit --score for unchanged files or no measurement. Use --score nan for a failed check. Use --extra JSON for diagnostics and judge fields.
+const SCORE_RULES = `Record every attempt, including worse results. Give each a short --note describing the idea and outcome. Omit --score for unchanged files or no measurement. Use --score nan for a failed check. Use --extra JSON for diagnostics and judge fields. Include a seed or job ID for replications. Identical records differing only in time can count as inactivity.
+Optional --extra fields shared across paths are "hypothesis", "finding" and "question" (text). A finding can cite the question it answers with "answers" (row number).
 Never rewrite, move or restart the ledger. Correct a row with --retracts N --note "why" (rows start at 1).
 You may build on prior work. Label a checked external result held here with --origin outside --source "where". It counts toward the best. A copy or merge of external files stays external. For your own work derived from it, describe the change and source in the note. A reported number alone gets --origin reference --source "where" and never counts.`
 

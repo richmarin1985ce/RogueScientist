@@ -1,3 +1,4 @@
+import { findings } from "../board/findings"
 /**
  * A second model on a plateau. When the score of an experiment has stood still (src/board/keep.ts counts the turns),
  * Rogue Scientist brings in another model: first for ideas, then for a turn at the work itself. Which model, and what it is
@@ -132,6 +133,7 @@ export function secondTask(level: SecondLevel, lead: LiveSession, leadName: stri
     facts.stale,
     // the best of the file may be a row of a study before this one: it is the best all the same, and said as from then
     read?.best ? `Best so far: ${precise(read.best.score)} (${lower ? "lower" : "higher"} is better)${before(read.best) ? `, in row ${read.best.n}, which was written before this goal began` : ""}, after ${precise(read.tried)} ${read.tried === 1 ? "attempt" : "attempts"}.` : "",
+    findings(all.filter(r => !before(r))),
     foundText(found, 900, "outside"),
     rows.length ? `${replaced
       ? `Rows of ${SCORE_FILE} were replaced or removed since this goal began, so when a row below was written is not known: it may be from before the goal. What the file holds now, newest first:`

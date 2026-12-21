@@ -6,6 +6,7 @@ import { sep } from "node:path"
 import { goalStands, type KeptSaved } from "../board/keep"
 import { bestScore } from "../board/goal"
 import { endless, goneOf, paceRound, paceWith } from "../board/plateau"
+import { findings } from "../board/findings"
 import { spentOf, spentSaid } from "../board/spent"
 import { machineNow, standsIdle } from "../compute/now"
 import { ComputeService } from "../compute/service"
@@ -398,6 +399,9 @@ export async function goalNow(json: boolean, as?: string, cwd?: string): Promise
     }
     const score = bestScore(found.r.cwd, paceWith(found.k, paceRound(), goneOf(store), now))
     const lines = goalStands(found.k, now, score)
+    const { readScoreFile } = await import("../board/judge")
+    const reports = findings(readScoreFile(found.r.cwd)?.rows ?? [], found.k.rows0 ?? 0)
+    if (reports) lines.push(reports)
     let running: Array<{ provider: string; name: string }> = [], idle: string | undefined
     let allJobs: ReturnType<ComputeService["listJobs"]> = []
     try {
@@ -473,7 +477,7 @@ export async function goalNow(json: boolean, as?: string, cwd?: string): Promise
       const exploring = exploringSaid(subs.map((x, i) => ({ ...x, title: children[i]!.title ?? "" })))
       if (exploring) lines.push(exploring)
     } catch { /* said without it */ }
-    if (json) out(JSON.stringify({ subAgents: subs, noPathYet: unused, goal: { sessionId: found.r.id, objective: found.k.objective ?? null, target: found.k.target ?? null, known: found.k.known ?? null, since: found.k.since, until: endless(found.k.until) ? null : found.k.until, leftMs: endless(found.k.until) ? null : found.k.until - now, still: found.k.still ?? 0 }, best: score ?? null, running, idle: idle ?? null }, null, 2) + "\n")
+    if (json) out(JSON.stringify({ subAgents: subs, noPathYet: unused, ...(reports ? { findings: reports } : {}), goal: { sessionId: found.r.id, objective: found.k.objective ?? null, target: found.k.target ?? null, known: found.k.known ?? null, since: found.k.since, until: endless(found.k.until) ? null : found.k.until, leftMs: endless(found.k.until) ? null : found.k.until - now, still: found.k.still ?? 0 }, best: score ?? null, running, idle: idle ?? null }, null, 2) + "\n")
     else for (const l of lines) say(l)
     return 0
   } finally { store.close() }

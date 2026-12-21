@@ -706,3 +706,22 @@ test("fresh shell samples count once against the path and the home, then expire"
     expect(localCapacity(store, jobs, "path", now + 1, 4).outside).toBe(0)
   } finally { store.close() }
 })
+
+test("a local queue reuses its one granted slot and returns all results in one request", async () => {
+  const store = new Store(join(home, "roguescientist.db"))
+  try {
+    store.saveSession(session("lead", {space:"laboratory", status:"idle"}))
+    store.saveSession(session("path", {parentId:"lead", title:"↳ experiment · runs"}))
+    setShare(store, "path", {lead:"lead", path:"experiment", machines:[{id:"local", cores:1}], at:Date.now()})
+  } finally { store.close() }
+  const variants = ["--vary","seed=1,2,3","--",process.execPath,"-e","await Bun.sleep(100)", "{seed}"]
+  const once = await command("path","batch","--json", ...variants)
+  const normal = JSON.parse(once.out)
+  expect(normal.experiments).toHaveLength(1)
+  expect(normal.refused).toHaveLength(2)
+  const next = await command("path","batch","--json","--parallel","3", ...variants)
+  expect(next.exit).toBe(0)
+  const queued = JSON.parse(next.out)
+  expect(queued.experiments).toHaveLength(3)
+  expect(queued.refused).toHaveLength(0)
+}, 20000)

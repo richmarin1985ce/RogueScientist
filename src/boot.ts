@@ -129,7 +129,7 @@ export function boot(opts: { cwd: string; ui?: boolean }) {
 Use '${launcher.replaceAll("'", "'\\''")}' for roguescientist commands. See compute --help for jobs and research --help for data, evidence and releases.
 - compute resources lists machines, costs and permission to start. Stay within the allowed resources. Paid jobs require the person's approval.
 - Run experiments with compute submit --runtime ID. For scored comparisons use --decision PLAN.json with a completed baseline job and reasons for the model and machine choices. Retry a lost submission with the same --operation-id NAME to avoid duplicate jobs.
-- compute batch --runtime ID --name "idea" --vary KEY=A,B,C -- COMMAND {KEY} runs variants in parallel and returns one table. Wait for submitted jobs with wait_for_job (ids is an array of job IDs) when available, otherwise use roguescientist compute wait with the job IDs.
+- compute batch --runtime ID --name "idea" --vary KEY=A,B,C -- COMMAND {KEY} runs variants in parallel and returns one table. For local batches, --parallel N refills up to N slots within the same wait budget. Wait for submitted jobs with wait_for_job (ids is an array of job IDs) when available, otherwise use roguescientist compute wait with the job IDs.
 - Write JSON lines to ROGUESCIENTIST_METRICS_FILE. Use research prepare for delivery. Never submit or upload externally without the person’s explicit approval. Continue other work while approval is pending.`
   const lab: Lab = new Lab({
     store, config: loaded, providers: buildProviders(loaded.config),
@@ -200,6 +200,7 @@ Use '${launcher.replaceAll("'", "'\\''")}' for roguescientist commands. See comp
     // Entering Laboratory mid-conversation needs the same research rules as starting there.
     const leadInstructions = (id: string, cwd: string, history?: string) => [
       LAB_HINT, SCORE_HINT, experimentSkill, KNOWN_OF_THE_LEAD,
+      "roguescientist paths lists findings, measured outcomes and reported token use by path. roguescientist spent --json breaks down inference and compute by conversation.",
       // No list of the machines with it: in a run of 2026-12-18 (Santa, r12) the one that leads sent two jobs to
       // Kaggle itself as that list showed how, where a compute manager gives the paths their machines. The person:
       // "lead shouldnt run jobs" (ORCHESTRATE says so).

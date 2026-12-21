@@ -32,6 +32,7 @@ import { verifiedScores } from "../research/evidence"
 import { completeCoverage } from "../research/verification-status"
 import { readsMachines } from "../compute/share"
 import { judgeFor, judged, judgedHolds, readScoreFile, scoreMark, type Judged } from "./judge"
+import { findings, onlyRepeats } from "./findings"
 import { rowHash } from "./row-identity"
 import { paceWords } from "./pace"
 import { KEEP_HANDS, KEEP_IDLE, KEEP_LIMITS, KEEP_LIMIT_WAIT, KEEP_OPINION, KEEP_STALL, KEEP_TRIES, NO_END, endless, realGain, scoreStart, scoreStartOf, stillWords, type SecondLevel } from "./plateau"
@@ -93,6 +94,7 @@ export interface Kept {
   failed: number
   /** Turns in a row, asked for by Rogue Scientist, that logged no attempt; and turns in a row Rogue Scientist stopped at a limit. */
   idle: number; cut: number
+  repeated?: boolean
   /** Its last turn ran nothing: with research paths at work beside it, it waits for their next report. */
   rested?: boolean
   /**
@@ -192,7 +194,7 @@ export function cutBy(store: Store, leadId: string): { cut: string[]; own: boole
     return { cut: names(false), own, ...(started.length ? { started } : {}), ...(survey ? { survey: true } : {}) }
   } catch { return { cut: [], own: true } }
 }
-export interface KeptSaved { checkpoint?: GoalCheckpoint; /** It waits for the person, and for what (Kept.waiting): a goal taken up again still waits. */ waiting?: string; since: number; until: number; /** A score that stands still for KEEP_STALL turns ends it (not where the agent leads). */ stalls?: boolean; turns?: number; asked: number; best?: number; goal?: "min" | "max"; owner?: string; objective?: string; target?: Target; known?: number; byAgent?: boolean; still?: number; crawl?: boolean; noisy?: boolean; opinion?: boolean; hands?: boolean; first?: number; rows0?: number; rows0h?: string }
+export interface KeptSaved { idle?: number; repeated?: boolean; rowsAtSave?: number; checkpoint?: GoalCheckpoint; /** It waits for the person, and for what (Kept.waiting): a goal taken up again still waits. */ waiting?: string; since: number; until: number; /** A score that stands still for KEEP_STALL turns ends it (not where the agent leads). */ stalls?: boolean; turns?: number; asked: number; best?: number; goal?: "min" | "max"; owner?: string; objective?: string; target?: Target; known?: number; byAgent?: boolean; still?: number; crawl?: boolean; noisy?: boolean; opinion?: boolean; hands?: boolean; first?: number; rows0?: number; rows0h?: string }
 
 /** The one that keeps them working, where there is an interface (src/boot.ts makes it). */
 export const keeping: { keeper?: Keeper } = {}
@@ -270,6 +272,10 @@ export function keepText(k: Kept, score?: ReturnType<typeof bestScore>): string 
     const score1 = k.target ? `the best score in ${SCORE_FILE} is ${targetText(k.target, score?.goal ?? k.goal)}` : ""
     const ends = endless(k.until) ? (score1 ? `Go on until ${score1}: no time limit is set.` : "No time limit is set.") : `Go on until ${clockAt(k.until)}${score1 ? ` or until ${score1}` : ""}.`
     return `${KEEP_OPENING}: the person set a goal and is away. The goal the person set: ${k.objective}${/[.!?]$/.test(k.objective) ? "" : "."} ${ends}${note} ${ask}`
+  }
+  if (k.objective && k.idle > 0) {
+    const entry = k.repeated ? "distinct" : "new"
+    return `${KEEP_OPENING}: Continue the research on the original question. No ${entry} entry in ${SCORE_FILE} for ${k.idle} of ${KEEP_IDLE} turns before automatic stop.${note} ${ask}`
   }
   return `${KEEP_OPENING}: your turn ended, and ${k.objective ? "the goal is open" : "you are kept at work"}${endless(k.until) ? ", with no time limit" : ` until ${clockAt(k.until)}`}.${note} ${ask}`
 }
@@ -717,7 +723,7 @@ export class Keeper {
   /** Written where `roguescientist status` in another terminal can read it; nothing when it is not kept any more. */
   private save(id: string) {
     const k = kept.get(id)
-    const saved: KeptSaved | null = k ? { since: k.since, until: k.until, ...(this.agentLeads ? {} : { stalls: true }), ...(k.limited ? { turns: k.turns } : {}), asked: k.asked, best: k.best, goal: k.goal, owner: this.lab.store.mark(), ...(k.waiting ? { waiting: k.waiting } : {}), ...(k.objective ? { objective: k.objective } : {}), ...(k.target ? { target: k.target } : {}), ...(k.known !== undefined ? { known: k.known } : {}), ...(k.byAgent ? { byAgent: true } : {}), still: k.still, ...(k.crawl ? { crawl: true } : {}), ...(k.noisy ? { noisy: true } : {}), ...(k.opinion ? { opinion: true } : {}), ...(k.hands ? { hands: true } : {}), first: k.first, rows0: k.rows0, ...(k.rows0h ? { rows0h: k.rows0h } : {}), ...(k.checkpoint ? { checkpoint: k.checkpoint } : {}) } : null
+    const saved: KeptSaved | null = k ? { idle: k.idle, repeated: k.repeated, rowsAtSave: k.rows, since: k.since, until: k.until, ...(this.agentLeads ? {} : { stalls: true }), ...(k.limited ? { turns: k.turns } : {}), asked: k.asked, best: k.best, goal: k.goal, owner: this.lab.store.mark(), ...(k.waiting ? { waiting: k.waiting } : {}), ...(k.objective ? { objective: k.objective } : {}), ...(k.target ? { target: k.target } : {}), ...(k.known !== undefined ? { known: k.known } : {}), ...(k.byAgent ? { byAgent: true } : {}), still: k.still, ...(k.crawl ? { crawl: true } : {}), ...(k.noisy ? { noisy: true } : {}), ...(k.opinion ? { opinion: true } : {}), ...(k.hands ? { hands: true } : {}), first: k.first, rows0: k.rows0, ...(k.rows0h ? { rows0h: k.rows0h } : {}), ...(k.checkpoint ? { checkpoint: k.checkpoint } : {}) } : null
     try { this.lab.store.set(`kept:${id}`, saved) } catch { /* said again at the next change */ }
   }
   /** Whether a job belongs to this conversation: started by it, or by a sub agent below it. */
@@ -781,7 +787,7 @@ export class Keeper {
         ...(saved.objective ? { objective: saved.objective, ...(saved.target ? { target: saved.target } : {}), ...(saved.known !== undefined ? { known: saved.known } : {}), ...(saved.byAgent ? { byAgent: true } : {}) } : {}),
         since: saved.since, until: saved.until, turns: saved.turns ?? KEEP_LIMITS.turns, limited: saved.turns !== undefined, asked: saved.asked,
         best: score?.best ?? saved.best, goal: score?.goal ?? saved.goal, still: saved.still ?? 0, ...(saved.crawl ? { crawl: true } : {}), ...(saved.noisy ? { noisy: true } : {}), ...(saved.opinion ? { opinion: true } : {}), ...(saved.hands ? { hands: true } : {}),
-        failed: 0, idle: 0, cut: 0, rows, first: saved.first ?? saved.best, rows0: saved.rows0 ?? rows, ...(() => { const h = saved.rows0 === undefined ? scoreMark(r.cwd, rows ?? 0) : saved.rows0h; return h ? { rows0h: h } : {} })(), ...(saved.waiting ? { waiting: saved.waiting } : {}),
+        failed: 0, idle: saved.rowsAtSave === rows ? saved.idle ?? 0 : 0, repeated: saved.rowsAtSave === rows && saved.repeated, cut: 0, rows, first: saved.first ?? saved.best, rows0: saved.rows0 ?? rows, ...(() => { const h = saved.rows0 === undefined ? scoreMark(r.cwd, rows ?? 0) : saved.rows0h; return h ? { rows0h: h } : {} })(), ...(saved.waiting ? { waiting: saved.waiting } : {}),
         note: (() => { const c = cutBy(this.lab.store, r.id), went = this.resumed?.(r.id) ?? []; return restartNote({ ...this.checkpoint(s, saved.checkpoint), ...c, cut: c.cut.filter(n => !went.includes(n)), ...(went.length ? { went } : {}) }) })(),
       }
       kept.set(r.id, k)
@@ -819,6 +825,18 @@ export class Keeper {
     return { at: at !== undefined ? at + 60_000 : now + KEEP_LIMIT_WAIT, what: l?.reached }
   }
 
+  /** Only the lead's own tracked jobs. A sibling session in the same
+   * directory must never keep this goal waiting. */
+  activeJobs(s: LiveSession, tracked?: string[]): string[] {
+    if (!existsSync(join(s.record.cwd, ".roguescientist-compute"))) return []
+    try {
+      const service = new ComputeService()
+      const jobs = tracked ? tracked.map(id => service.job(id)) : service.listJobs(s.record.cwd)
+      return jobs.filter(j => j.sessionId === s.record.id && (j.status === "running" || j.status === "queued"))
+        .map(j => j.id)
+    } catch { return [] }
+  }
+
   private turnEnded(s: LiveSession, end: TurnEnd) {
     const id = s.record.id, k = kept.get(id)
     if (!k) return
@@ -836,6 +854,7 @@ export class Keeper {
       k.checking = undefined
     }
     const now = Date.now()
+    let waitingJobs: string[] = []
     let delay = this.wait
     k.rested = end.reason === "completed" && !end.items.some(i => i.kind === "tool")
     if (end.reason === "limit") {
@@ -866,11 +885,21 @@ export class Keeper {
       k.failed = 0; k.cut = 0
       // did this turn log an attempt, and did it bring a better score?
       const score = bestScore(s.record.cwd), rows = scoreRowCount(s.record.cwd)
-      const added = typeof rows === "number" && rows > (k.rows ?? 0)
+      const previous = k.rows ?? 0
+      const added = typeof rows === "number" && rows > previous
+      const records = added && k.objective ? readScoreFile(s.record.cwd)?.rows : undefined
+      const repeat = !!records && typeof rows === "number" && onlyRepeats(records, previous, rows)
+      if (records && !repeat && !this.helping?.(id)) {
+        const news = findings(records, previous)
+        if (news) k.note = [k.note, news].filter(Boolean).join(" ")
+      }
       if (rows !== undefined) k.rows = rows ?? 0
-      if (added || rows === undefined) k.idle = 0
-      // with sub agents at work the attempts come from them: a turn of the one that leads without one is no idling
-      else if (ours && !this.helping?.(id)) k.idle++
+      if (k.objective && k.rested && !this.helping?.(id)) waitingJobs = this.activeJobs(s)
+      if ((added && !repeat) || rows === undefined) { k.idle = 0; k.repeated = false }
+      else if (ours && !waitingJobs.length && !this.helping?.(id)) {
+        k.idle++
+        if (repeat) k.repeated = true
+      }
       if (score) {
         // The file measures another way than it did: the best of before is no number to hold this one against, in
         // either direction. What stands is taken as the start of the new measure, as with a goal turned round.
@@ -884,7 +913,7 @@ export class Keeper {
         const inNoise = better && !real && k.best !== undefined && score.noise !== undefined && Math.abs(score.best - k.best) <= score.noise
         k.best = score.best; k.goal = score.goal
         if (score.name !== undefined) k.measure = score.name
-        if (better) k.idle = 0
+        if (better) { k.idle = 0; k.repeated = false }
         if (real) { k.still = 0; k.crawl = false; k.noisy = false; k.opinion = false; k.hands = false; k.doubted = false; k.looked = false; k.checking = undefined }
         else if (ours && added) { k.still++; if (better) { k.crawl = true; k.noisy = inNoise } }
         const met = k.target ? targetMet(s.record.cwd, k.target) : undefined
@@ -943,14 +972,14 @@ export class Keeper {
       }
       // it said so in an earlier turn and ends this one with other words: what it no longer says is put to nobody
       else if (k.claim !== undefined) { k.claim = undefined; k.finished = false; k.held = false }
-      if (k.idle >= KEEP_IDLE) return this.stop(id, `no attempt was logged in ${SCORE_FILE} in the last ${turnsText(k.idle)} it was asked for`, "completed")
+      if (k.idle >= KEEP_IDLE) return this.stop(id, `no ${k.repeated ? "distinct " : ""}attempt was logged in ${SCORE_FILE} in the last ${turnsText(k.idle)} it was asked for`, "completed")
     }
     if (now >= k.until) return this.stop(id, "the time is up", "completed")
     if (k.turns <= 0) return this.stop(id, "it has had the turns it was given", "completed")
     // it still waits for the person (this turn was begun by a path's report): not asked to go on
     if (k.waiting) { this.save(id); this.onChange?.(); return }
     if (k.timer) clearTimeout(k.timer)
-    k.timer = setTimeout(() => {
+    const resume = () => {
       k.timer = undefined
       const now = this.lab.session(id)
       if (!now || kept.get(id) !== k) return
@@ -975,6 +1004,19 @@ export class Keeper {
         return
       }
       if (Date.now() >= k.until) return this.stop(id, "the time is up", "completed")
+      // A report with jobs still running needs no inference to poll them.
+      // Wake on the first change. The timer belongs to the original goal
+      // and is cleared on user stop or a new turn.
+      if (waitingJobs.length && !k.claim) {
+        const active = new Set(this.activeJobs(now, waitingJobs))
+        const changed = waitingJobs.filter(job => !active.has(job))
+        if (!changed.length && (scoreRowCount(now.record.cwd) ?? 0) === (k.rows ?? 0)) {
+          k.timer = setTimeout(resume, Math.min(1000, k.until - Date.now()))
+          k.timer.unref?.()
+          return
+        }
+        if (changed.length) k.note = [k.note, `No longer listed as running or queued: ${changed.join(", ")}. Check results with roguescientist compute status ID.`].filter(Boolean).join(" ")
+      }
       // The last of its sub agents has ended: said once, as a fact of the tool. Each end was said when it happened,
       // but one by one, and the one that leads worked on alone with six models standing by (a live run, 2026-12-08).
       const brought = k.alone ? 0 : this.brought?.(id) ?? 0
@@ -1010,7 +1052,20 @@ export class Keeper {
         }
       }
       this.ask(now, k)
-    }, delay)
-    k.timer.unref?.()
+    }
+    // Bun reduces an overflowing timeout to 1 ms. A monthly reset can be
+    // further away than the largest signed 32-bit delay. Keep a single
+    // cancellable timer and check the real deadline after each interval.
+    if (waitingJobs.length) this.save(id)
+    const due = Math.min(k.until, Date.now() + delay)
+    const schedule = () => {
+      k.timer = setTimeout(() => {
+        if (kept.get(id) !== k) return
+        if (Date.now() < due) schedule()
+        else resume()
+      }, Math.max(0, Math.min(due - Date.now(), 2_147_483_647)))
+      k.timer.unref?.()
+    }
+    schedule()
   }
 }

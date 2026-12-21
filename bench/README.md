@@ -130,3 +130,20 @@ valid.
 ## How the adapter works
 
 The adapter installs Bun and Rogue Scientist in the task container and runs the headless launcher. It collects the JSON transcript and stderr. The session database stays in the container. The optional unattended instruction is shared by all tasks. The historical external-agent results above have not been reproduced with the current harness.
+
+## Local Squares queue replay
+
+Use an existing geometry audit and its retained candidates to measure the
+time to check fixed inputs. This runs the local CLI with no model calls.
+The default comparison runs separate two-job batches and then a single
+two-slot queue, reversing the order on alternate pairs.
+
+```sh
+python3 bench/squares/replay_queue.py /path/to/geometry.json --n 17 --slots 2 --pairs 3
+```
+
+Supply `--before /path/to/old/bin/roguescientist` to run the separate
+batches with an earlier checkout. The Python environment needs mpmath.
+The script checks the evaluator and input hashes and requires every
+decimal upper bound to match the audit. This measures local job throughput.
+It gives no evidence of discovery quality or a competition rank.

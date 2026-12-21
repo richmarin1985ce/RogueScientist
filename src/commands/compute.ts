@@ -89,6 +89,8 @@ value, written where {KEY} stands in it; several --vary run every combination. D
 separated by ::: after the --. An experiment gives its score by appending {"score": N} as a line to the
 file named in ROGUESCIENTIST_METRICS_FILE; without one the table shows the last line it printed. --name says in
 a few words what idea these experiments try, and is how the person follows them.
+Local batches accept --parallel N to run at most N variants at once, refilling slots until the queue
+empties or --seconds expires. Each start checks the current grant. Unstarted variants are reported.
 Inside run_command the wait ends early to return job IDs before the shell timeout. Jobs continue.
   roguescientist compute batch --name "band widths" --runtime local --vary width=1.2,1.4,1.6,1.8 -- python3 band.py --width {width}
   roguescientist compute batch --name "three constructions" --runtime local -- python3 a.py ::: python3 b.py ::: python3 c.py
@@ -98,7 +100,7 @@ Stop and release return 3 while provider confirmation is pending.
 const commandOptions = {
   resources: ["cwd", "provider"], runtimes: [], jobs: ["cwd"], status: [],
   submit: ["operation-id", "cwd", "name", "runtime", "needs", "input", "output", "minutes", "decision", "flavor", "image", "competition", "dataset", "as"],
-  batch: ["cwd", "name", "runtime", "needs", "input", "output", "minutes", "competition", "dataset", "as", "vary", "seconds"],
+  batch: ["cwd", "name", "runtime", "needs", "input", "output", "minutes", "competition", "dataset", "as", "vary", "seconds", "parallel"],
   mine: ["as"], ask: ["as", "seconds"], allot: ["as", "minutes", "say"], shares: ["as"],
   allocate: ["cwd", "accelerator", "minutes", "as"], prices: [], credit: [],
   wait: ["seconds"], now: [], logs: [], artifacts: [], stop: [], recover: [], release: [], connect: [],
@@ -134,6 +136,44 @@ export function batchVariants(argv: string[], vary: string[], outputs?: string[]
   })))
   if (out.length < 2) throw new InvalidCommand("A batch is several experiments at once: give --vary KEY=A,B,C, or several commands separated by :::. One experiment is roguescientist compute submit.")
   return out
+}
+
+/** One shared deadline for launch and wait. A timed-out worker still
+ * owns its slot. Never spend another slot on its behalf. */
+export async function queuedBatch<T extends { label: string }>(
+  variants: T[], slots: number, deadline: number,
+  submit: (v: T) => Promise<ComputeJob>, wait: (id: string, ms: number) => Promise<ComputeJob>,
+) {
+  type Result = { label: string; job: ComputeJob } | { label: string; why: string }
+  const results: Result[] = []
+  let next = 0
+  async function worker() {
+    while (next < variants.length && Date.now() < deadline) {
+      const i = next++, v = variants[i]!
+      let job: ComputeJob
+      try { job = await submit(v) }
+      catch (error) {
+        results[i] = { label: v.label, why: error instanceof Error ? error.message : String(error) }
+        // A share may have expired or shrunk. Retire this slot instead of
+        // repeating a refusal for the rest of the queue.
+        return
+      }
+      const left = deadline - Date.now()
+      if (left > 0) {
+        try { job = await wait(job.id, left) }
+        catch { /* retain the submitted job ID and do not reuse its slot */ }
+      }
+      results[i] = { label: v.label, job }
+      if (job.status === "running" || job.status === "queued" || job.status === "disconnected") return
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(slots, variants.length) }, worker))
+  const why = Date.now() >= deadline ? "batch wait expired before launch" : "no remaining batch slot"
+  for (; next < variants.length; next++) results.push({ label: variants[next]!.label, why })
+  return {
+    ended: results.flatMap(r => "job" in r ? [r] : []),
+    refused: results.flatMap(r => "why" in r ? [r] : []),
+  }
 }
 
 export interface BatchRow { label: string; id: string; status: string; seconds?: number; score?: number; last?: string }
@@ -390,19 +430,29 @@ export async function runComputeCli(args: string[]): Promise<number> {
           const seconds = numberOption(opt("seconds"), "seconds") ?? 600
           const variants = batchVariants(commandArgs, options.get("vary") ?? [], options.get("output"))
           const idea = opt("name") ?? "batch", batch = `batch-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
-          const began = Date.now(), started: Array<{ label: string; job: ComputeJob }> = [], refused: Array<{ label: string; why: string }> = []
-          for (const v of variants) {
-            if (room !== undefined && started.length >= room) { refused.push({ label: v.label, why: `beyond the cores this path was given here: start it when one of its jobs ends, or ask for more with roguescientist compute ask` }); continue }
-            try {
-              started.push({ label: v.label, job: await service.submit({
-                project, argv: v.argv, name: `${idea} · ${v.label}`, runtimeId, batch: { id: batch, name: idea, label: v.label },
-                sessionId: asked, inputs: options.get("input"), outputs: v.outputs, maxMinutes: numberOption(opt("minutes"), "minutes"), needs,
-                ...(options.get("competition") || options.get("dataset") ? { kaggle: { competitions: options.get("competition"), datasets: options.get("dataset") } } : {}),
-              }) })
-            } catch (error) { refused.push({ label: v.label, why: error instanceof Error ? error.message : String(error) }) }
+          const parallel = numberOption(opt("parallel"), "parallel")
+          if (parallel !== undefined && (runtimeId !== "local" || !Number.isSafeInteger(parallel) || parallel < 1))
+            throw new InvalidCommand("--parallel requires a positive integer and a local batch.")
+          const began = Date.now()
+          const submit = (v: typeof variants[number]) => service.submit({
+            project, argv: v.argv, name: `${idea} · ${v.label}`, runtimeId, batch: { id: batch, name: idea, label: v.label },
+            sessionId: asked, inputs: options.get("input"), outputs: v.outputs, maxMinutes: numberOption(opt("minutes"), "minutes"), needs,
+            ...(options.get("competition") || options.get("dataset") ? { kaggle: { competitions: options.get("competition"), datasets: options.get("dataset") } } : {}),
+          })
+          const once = async () => {
+            const started: Array<{ label: string; job: ComputeJob }> = [], refused: Array<{ label: string; why: string }> = []
+            for (const v of variants) {
+              if (room !== undefined && started.length >= room) { refused.push({ label: v.label, why: "beyond the cores this path was given here: start it when one of its jobs ends, or ask for more with roguescientist compute ask" }); continue }
+              try { started.push({ label: v.label, job: await submit(v) }) }
+              catch (error) { refused.push({ label: v.label, why: error instanceof Error ? error.message : String(error) }) }
+            }
+            const ms = computeWaitMs(seconds)
+            const ended = await Promise.all(started.map(async s => ({ label: s.label, job: await service.wait(s.job.id, ms) })))
+            return { ended, refused }
           }
-          const ms = computeWaitMs(seconds)
-          const ended = await Promise.all(started.map(async s => ({ label: s.label, job: await service.wait(s.job.id, ms) })))
+          const { ended, refused } = parallel === undefined ? await once()
+            : await queuedBatch(variants, Math.min(parallel, room ?? availableParallelism()), began + computeWaitMs(seconds),
+                submit, (id, ms) => service.wait(id, ms))
           let goal: "min" | "max" | undefined
           try { goal = readScoreFile(project)?.goal } catch { /* shown in the order they were given */ }
           const rows = batchRows(ended.map(e => {
@@ -411,7 +461,7 @@ export async function runComputeCli(args: string[]): Promise<number> {
             if (score === undefined) { try { last = (service.whyFailed(e.job) ?? service.logs(e.job.id).trim().split("\n").at(-1) ?? "").trim() || undefined } catch { /* shown without it */ } }
             return { label: e.label, id: e.job.id, status: e.job.status, seconds: e.job.startedAt ? ((e.job.endedAt ?? Date.now()) - e.job.startedAt) / 1000 : undefined, score, last }
           }), goal)
-          const where = started[0]?.job.provider
+          const where = ended[0]?.job.provider
           const result = { batch, name: idea, machine: where, seconds: (Date.now() - began) / 1000, experiments: rows, refused }
           emit(result, () => batchTable(idea, where, result.seconds, rows, refused, goal))
           if (where === "local") { try { process.stderr.write(safe(nowLine(await machineNow(service.listJobs()))) + "\n") } catch { /* the table stands */ } }

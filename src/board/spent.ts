@@ -17,6 +17,7 @@
  */
 import type { SessionRecord, Spent } from "../core/types"
 import type { ComputeJob, ComputeResource } from "../compute/types"
+import { MANAGER_TITLE, OWN_START } from "../core/name"
 import { spentBefore } from "../core/spent"
 import { listCost, priceOf, type Price } from "../core/prices"
 import { dollars, hours, span, tokens } from "../core/format"
@@ -30,7 +31,25 @@ export interface SpentStore {
 }
 export interface SpentPart { name: string; ms: number; n: number }
 export interface SpentTokens { name: string; model: string; spent: Spent; /** At the list price, where the model has one. */ usd?: number; price?: Price }
+export interface ConversationSpend {
+  sessionId: string
+  role: "lead" | "compute manager" | "review" | "prior work" | "helper"
+  provider: string
+  model?: string
+  turns: number
+  jobs: number
+  computeMs: number
+  uncachedInput?: number
+  output?: number
+}
+function roleOf(r: SessionRecord, leadId: string): ConversationSpend["role"] {
+  if (r.id === leadId) return "lead"
+  if (r.title === MANAGER_TITLE) return "compute manager"
+  if (!OWN_START.test(r.title)) return "helper"
+  return r.title.startsWith("↳ prior-work") ? "prior work" : "review"
+}
 export interface SpentNow {
+  conversations?: ConversationSpend[]
   since: number
   /** Time since the run began, less what the computer slept and Rogue Scientist was closed. */
   worked: number
@@ -124,8 +143,16 @@ export function spentOf(store: SpentStore, leadId: string, o: {
 
   // tokens, by service and model: each model has its own price
   const models = new Map<string, SpentTokens>(), unknownOut = new Set<string>()
+  const conversations = new Map<string, ConversationSpend>()
   for (const r of run) {
     const { spent, logged } = tokensOf(store, r)
+    const open = t.open.has(r.id) && (r.status === "working" || r.status === "waiting")
+    conversations.set(r.id, {
+      sessionId: r.id, role: roleOf(r, leadId),
+      provider: nameOf(r.provider), model: r.model, turns: (t.n.get(r.id) ?? 0) + Number(open),
+      jobs: 0, computeMs: 0,
+      ...(spent.input || spent.output ? { uncachedInput: Math.max(0, spent.input - spent.cached), output: logged ? undefined : spent.output } : {}),
+    })
     if (!spent.input && !spent.output) continue
     const name = nameOf(r.provider), model = r.model ?? "", key = `${name}\n${model}`
     const row = models.get(key) ?? { name, model, spent: zero() }
@@ -148,13 +175,22 @@ export function spentOf(store: SpentStore, leadId: string, o: {
   // jobs: the time each ran, by where, and what the ones on a paid machine came to
   const places = new Map<string, SpentPart>(), paid = new Map<string, number>()
   let running = 0
+  // Project directories can be shared between runs. Never attribute a
+  // job with an explicit, unrelated owner to this conversation tree.
+  let jobs = 0
   for (const job of o.jobs) {
+    const owner = job.sessionId ?? job.decision?.lead?.session
+    const account = owner ? conversations.get(owner) : undefined
+    if (owner && !account) continue
+    jobs++
     const name = machine[job.provider] ?? job.provider, part = places.get(name) ?? { name, ms: 0, n: 0 }
     const live = job.status === "running"
     if (live) running++
     const end = job.endedAt ?? (live ? now : undefined)
     part.n++
-    if (job.startedAt && end && end > job.startedAt) part.ms += end - job.startedAt
+    const duration = job.startedAt && end && end > job.startedAt ? end - job.startedAt : 0
+    part.ms += duration
+    if (account) { account.jobs++; account.computeMs += duration }
     places.set(name, part)
     const usd = job.usage?.estimatedUsd
     if (typeof usd === "number" && Number.isFinite(usd) && usd > 0) paid.set(name, (paid.get(name) ?? 0) + usd)
@@ -164,10 +200,10 @@ export function spentOf(store: SpentStore, leadId: string, o: {
   const withCredit = (o.resources ?? []).find(r => typeof r.creditUsd === "number" && Number.isFinite(r.creditUsd))
 
   return {
-    since, worked,
+    since, worked, conversations: [...conversations.values()],
     agents: { ms: agentParts.reduce((n, p) => n + p.ms, 0), turns: agentParts.reduce((n, p) => n + p.n, 0), working, by: agentParts },
     tokens: { sum, by, services: [...services].map(([name, spent]) => ({ name, spent })).sort((a, b) => b.spent.input + b.spent.output - a.spent.input - a.spent.output), unknownOut: [...unknownOut] },
-    compute: { ms: jobParts.reduce((n, p) => n + p.ms, 0), jobs: o.jobs.length, running, by: jobParts },
+    compute: { ms: jobParts.reduce((n, p) => n + p.ms, 0), jobs, running, by: jobParts },
     money: { paid: paidBy.reduce((n, p) => n + p.usd, 0), paidBy, list, unpriced: [...unpriced], ...(withCredit ? { credit: { name: machine[withCredit.id] ?? withCredit.label ?? withCredit.id, usd: withCredit.creditUsd! } } : {}) },
   }
 }
@@ -183,6 +219,14 @@ export function spentSaid(s: SpentNow): string[] {
     `Compute: ${s.compute.jobs.toLocaleString("en-US")} jobs ran for ${hours(s.compute.ms)}${s.compute.by.length ? ` (${parts(s.compute.by)})` : ""}${s.compute.running ? `; ${s.compute.running} running now` : ""}.`,
     `Money: ${dollars(s.money.paid)} paid${s.money.paidBy.length ? ` (${s.money.paidBy.map(p => `${dollars(p.usd)} on ${p.name}`).join(", ")})` : ""}${s.money.credit ? `, ${dollars(s.money.credit.usd)} of credit left on ${s.money.credit.name}` : ""}. The tokens come to ${dollars(s.money.list)} at list price: what they would cost through each service's paid API, which a plan does not bill.`,
   ]
+  const conversations = s.conversations ?? []
+  if (conversations.length > 1) {
+    const load = (c: ConversationSpend) => (c.uncachedInput ?? 0) + (c.output ?? 0)
+    const largest = conversations.slice().sort((a,b) => load(b) - load(a)).slice(0, 6)
+    const amount = (v?: number) => v === undefined ? "unknown" : tokens(v)
+    for (const c of largest) out.push(`${c.role} ${c.sessionId.slice(-8)} (${c.model ?? c.provider}) used ${c.turns} turns, ${amount(c.uncachedInput)} uncached input tokens, ${amount(c.output)} output tokens and ${c.jobs} jobs.`)
+    if (conversations.length > largest.length) out.push("See roguescientist spent --json for all conversations.")
+  }
   if (s.money.unpriced.length) out.push(`No list price is known for ${s.money.unpriced.join(", ")}.`)
   if (s.tokens.unknownOut.length) out.push(`What came back is not known for the replies of ${s.tokens.unknownOut.join(" and ")} from before tokens were counted as numbers.`)
   out.push("What the run took of a plan's allowance is not here: no service says it for one conversation.")

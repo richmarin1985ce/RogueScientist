@@ -111,6 +111,15 @@ describe("what a run has spent", () => {
     // ten hours since it began, one of them asleep
     expect(s.worked).toBe(9 * h)
     // turns that ended, and of the one that runs now the hour that has passed; the one that was cut counts nothing
+    const owned = spentOf(store, "lead", {jobs: [
+      {...jobs[0]!, sessionId:"p1"}, {...jobs[1]!, sessionId:"other"},
+    ]})!
+    expect(owned.compute.jobs).toBe(1)
+    expect(owned.money.paid).toBe(0)
+    expect(owned.conversations?.find(r => r.sessionId === "p1")).toMatchObject({jobs:1,computeMs:3*h})
+    expect(s.conversations?.find(r => r.sessionId === "lead")).toMatchObject({role:"lead", turns:2, uncachedInput:10e6, output:1e6})
+    expect(s.conversations?.find(r => r.sessionId === "p1")).toMatchObject({role:"helper", turns:1, uncachedInput:2e6, output:0.3e6})
+    expect(s.conversations?.find(r => r.sessionId === "g1")?.output).toBeUndefined()
     expect(s.agents).toMatchObject({ ms: 8.5 * h, turns: 5, working: 1 })
     expect(s.agents.by).toEqual([{ name: "Claude", ms: 4 * h, n: 3 }, { name: "GPT", ms: 4 * h, n: 1 }, { name: "Hugging Face", ms: 0.5 * h, n: 1 }])
     expect(s.tokens.sum).toEqual({ input: 100e6 + 60e6 + 40_000 + 10e6, cached: 90e6 + 58e6 + 9e6, written: 4e6, output: 1e6 + 0.3e6 + 600_000 })

@@ -47,6 +47,18 @@ for optional tables, plots, images, layouts and other panel examples.
 
 ## Who decides where a job runs
 
+For local work, add `--parallel N` to queue variants and refill each slot as
+a job ends. For example, this runs up to two jobs at a time.
+
+```sh
+roguescientist compute batch --runtime local --parallel 2 --seconds 90 --vary seed=1,2,3,4 -- python3 trial.py --seed {seed}
+```
+
+The batch shares one wait deadline. It stops launching at that deadline.
+Every launch goes through the current grant and capacity checks. A refused
+launch retires that slot. The table lists unstarted variants. Without
+`--parallel`, the batch still makes one pass through the variants.
+
 Choose paths for independent questions or perspectives. A single path can
 run several jobs in parallel with `roguescientist compute batch`. Agents with
 `wait_for_job` can wait for multiple job IDs in one call. Other agents can use
@@ -140,6 +152,27 @@ Use the brief's `scoreName` as the ledger's exact `--name`. Keep
 set of rules a distinct name. Names are supplied by the lead. Two datasets
 with the same name cannot be distinguished by that name alone.
 
+Optional `--extra` fields let a researcher record a hypothesis, a finding
+and an open question even when a trial yields no score.
+
+```sh
+roguescientist score add --note "trial 7" --extra '{"hypothesis":"More spacing avoids overlap","finding":"Two corners still overlap","question":"Does rotation change the contact?"}'
+```
+
+A later finding can include `"answers":7` to answer a question on **ledger
+row** 7. Use the actual row number printed by the first command. Retracting
+the answer reopens the question. The shared summary shows up to three
+reports and two open questions. These are researcher statements. The
+judge still checks results separately.
+
+`roguescientist paths` puts reported token use next to each path's results.
+`roguescientist spent --json` includes turns, reported uncached input and
+output tokens, job count and aggregate job duration by conversation. Missing
+token counts mean unknown usage. The totals cover the conversation tree
+and can include earlier goals in the same conversation. Jobs without an
+owner stay in the project totals. An external coding session is outside
+this accounting.
+
 - **Noise:** For sample-based metrics, `noise` is the threshold below which two
   scores cannot be reliably told apart (`0` only for exact, non-sampled
   measures). Gains inside the noise are not counted as real gains. An
@@ -204,6 +237,20 @@ person specifies one (duration or clock time). A goal ends when:
   "Stop keeping this agent working").
 - A repeated fault occurs (two failed turns, two limit hits, or eight idle
   turns).
+
+The idle counter tracks attempts in `roguescientist-score.jsonl`. A
+command can run successfully without adding a row. When the lead is
+asked to continue, it sees the count and the command for recording an
+attempt. A distinct entry resets the count, including a negative result.
+For goals, exact repeats of annotated entries among the preceding 64 rows
+can count as inactivity even when the timestamp changes. The comparison
+covers at most 64 new rows per turn. Matching scores alone never establish
+a repeat. Include the seed or job ID of a replication.
+
+Turns while sub agents work do not advance the count. When the lead uses
+no tools and its own jobs are pending, the lab checks their status locally.
+It resumes on a job change or ledger update, subject to the same deadline.
+A user stop cancels the wait.
 
 Whenever a goal ends, Rogue Scientist stops its active sub agents and their
 running jobs (the lead's own jobs continue). After a manual stop, an old

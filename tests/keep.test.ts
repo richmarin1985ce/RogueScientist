@@ -508,6 +508,49 @@ describe("keeping an agent working", () => {
     const logsEachTurn = (row: string) => core.lab.onTurnEnd.unshift(() => appendFileSync(join(cwd, SCORE_FILE), row + "\n"))
     return { core, keeper, id, cwd, asked, notices, inbox, logsEachTurn }
   }
+  test("research loop: logging one unchanged baseline repeatedly cannot prolong a goal", async () => {
+    const a = start()
+    a.keeper.helping = () => false // Laboratory mode, no active helper
+    const baseline = {score: 5, goal: "min", note: "same baseline", file: "a.json"}
+    writeFileSync(join(a.cwd, SCORE_FILE), JSON.stringify(baseline) + "\n")
+    a.core.lab.onTurnEnd.unshift(() => appendFileSync(join(a.cwd, SCORE_FILE), JSON.stringify({...baseline, time: Date.now()}) + "\n"))
+    a.keeper.start(a.id, {minutes: 10, turns: 20}, Date.now(), {objective: "measure"})
+    await until(() => !kept.has(a.id), 8000)
+    expect(a.asked()).toBe(KEEP_IDLE)
+    expect(a.notices().at(-1)).toContain("distinct")
+  }, 10000)
+  test("research loop: an idle lead waits for its own running job without spending more turns", async () => {
+    const a = start()
+    let running = true
+    a.keeper.activeJobs = () => running ? ["local-1"] : []
+    a.core.lab.onTurnEnd.unshift((_, end) => { end.items = end.items.filter(i => i.kind !== "tool") })
+    a.keeper.start(a.id, {minutes: 10, turns: 20}, Date.now(), {objective: "measure"})
+    await until(() => a.asked() === 1 && a.core.lab.session(a.id)!.record.status === "idle", 4000)
+    await Bun.sleep(400)
+    expect(a.asked()).toBe(1)
+    running = false
+    await until(() => a.asked() >= 2, 4000)
+    expect(a.core.lab.session(a.id)!.items.some(i => i.kind === "user" && i.text.includes("local-1"))).toBe(true)
+    a.keeper.stop(a.id, "done")
+  }, 10000)
+  test("job waits respect the original deadline and an explicit stop cancels the wake", async () => {
+    for (const stop of [false, true]) {
+      const a = start()
+      let checks = 0
+      a.keeper.activeJobs = () => { checks++; return ["pending"] }
+      a.core.lab.onTurnEnd.unshift((_, end) => { end.items = end.items.filter(i => i.kind !== "tool") })
+      const deadline = Date.now() + 600
+      a.keeper.start(a.id, {until: deadline, turns:20}, Date.now(), {objective:"measure"})
+      await until(() => checks >= 2, 3000)
+      if (stop) a.keeper.stop(a.id, "user stopped")
+      await until(() => !kept.has(a.id), 3000)
+      if (!stop) expect(a.notices().at(-1)).toContain("time is up")
+      await Bun.sleep(Math.max(0, deadline + 70 - Date.now()))
+      expect(checks).toBe(2)
+      expect(a.asked()).toBe(1)
+    }
+  }, 10000)
+
   test("it is asked to go on at each turn's end, for the turns it was given, and then it ends and says so", async () => {
     const { core, keeper, id, asked, notices } = start()
     // before any work was given nothing is sent: the first turn's end begins it
