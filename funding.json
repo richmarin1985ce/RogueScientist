@@ -28,7 +28,7 @@
       "guid": "development",
       "status": "active",
       "name": "RogueScientist development",
-      "description": "Support development and compute for RogueScientist.",
+      "description": "Proposed six-month funding need: INR 600,000.\n\n- Part-time development and provider integration: INR 300,000\n- Compute: INR 180,000\n- Testing and evaluation: INR 60,000\n- Documentation: INR 60,000\n\nGoals: harden orchestration and failure reporting; evaluate representative workflows; publish reproducible examples and results.",
       "amount": 0,
       "currency": "USD",
       "frequency": "one-time",
