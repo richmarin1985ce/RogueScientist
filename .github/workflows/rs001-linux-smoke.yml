@@ -1,0 +1,22 @@
+name: RogueScientist Linux smoke test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install pinned dependencies
+        run: bun install --frozen-lockfile
+      - name: Native CLI version
+        run: sh bin/roguescientist --version
+      - name: Native CLI status
+        run: sh bin/roguescientist status --json
+      - name: Offline research example
+        run: bun examples/research/first-run.ts
